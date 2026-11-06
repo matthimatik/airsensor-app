@@ -1,0 +1,131 @@
+# BLE-Protokoll TP357 / TP357S
+
+Quellen:
+
+- Live-Parsing: `Bluetooth-Devices/thermopro-ble` → `src/thermopro_ble/parser.py`
+  (selbst aus `Ernst79/bleparser`, `package/bleparser/thermopro.py`)
+- GATT: `pasky/tp357` → `tp357tool.py`
+- GATT (S-Variante): `giovannipizzi/pytp357s` → `PROTOCOL.md`
+- **Echter Scan am 2026-11-06 verifiziert** (siehe „Echte Messdaten")
+
+## Status
+
+- **Unser Gerät: `TP357S (0B85)`, MAC `DC:90:05:CD:0B:85`** → S-Variante,
+  also GATT-Historie = 0xa5-Handshake + 0xcccc-Rahmen (Abschnitt 3b).
+- Abschnitt 1 (Advertising) ist an echten Paketen verifiziert.
+
+## 1. Live-Werte per Advertising (passiv, kein Pairing) — VERIFIZIERT
+
+Gerätename muss mit `TP35`, `TP39`, `TP59`, `TP96` oder `TP97` beginnen,
+z. B. `TP357 (XXXX)` oder `TP357S (XXXX)`.
+
+Der komplette Herstellerdaten-Frame (AD-Type 0xFF) ist der Payload — es
+gibt **keine echte Company-ID**: das erste Byte ist der Live-Opcode `0xc2`,
+und Byte 1 (das zur Company-ID "gehört") ist das niederwertige
+Temperaturbyte. Deshalb in Android: `ScanRecord.getManufacturerSpecificData()`
+reicht **nicht** (Key = interpretierte Company-ID, die bei jedem Temperatur-
+wechsel anders ist) — es muss der **rohe** Manufacturer-Part aus dem
+ScanRecord gelesen werden, sofern verfügbar; sonst rekonstruieren wie
+thermopro-ble: `key.toBytes(LE) + payload`.
+
+| Offset | Inhalt | Verify |
+|--------|--------|--------|
+| 0 | `0xc2` Live-Opcode | ✓ (2/2 Pakete) |
+| 1–2 | Temperatur, **int16 little-endian, signed**, ÷10 → °C | ✓ (255→25.5, 262→26.2) |
+| 3 | rel. Feuchte, uint8, % | ✓ (49, 48) |
+| 4 | untere 2 Bits (`& 3`) = Batterie: `0`→1 %, `1`→50 %, `2`→100 % | ✓ (0x22→2→100 %) |
+| 5–6 | unbekannt, in beiden Paketen konstant `0b 01` | offen |
+| ≥6 | mindestens 6 Bytes nötig (`data_length >= 6`) | |
+
+Filter: Bytes 1–3 == `FF FF FF` verwerfen (ungültiger Messwert).
+
+Der Rahmen gilt für `TP357S`, `TP397`, `TP393` und `TP59` (laut
+thermopro-ble identisch).
+
+## 2. GATT-Verbindung
+
+Service:  `00010203-0405-0607-0809-0a0b0c0d1910`
+Write:    `00010203-0405-0607-0809-0a0b0c0d2b11`
+Notify:   `00010203-0405-0607-0809-0a0b0c0d2b10`
+
+Live-Lesen am Notify-Charakteristikum (opcode `0xc2`):
+
+```
+c2 00 00 TL TH HH XX
+```
+
+TL TH = int16 LE ÷10 °C, HH = Feuchte %, XX = unbekannt (vermutlich
+Batterie, Formel unbewiesen).
+
+## 3a. Historie: originale TP357-Variante
+
+Write-Charakteristikum bekommt `a7 01 00 7a` (Tag), `a6 01 00 6a`
+(Woche), `a8 01 00 8a` (Jahr). Antworten kommen als Notification-Pakete:
+
+- Byte 0 = Opcode (`a6`/`a7`/`a8`), Bytes 1–2 = Zeitstempel (uint16 LE),
+  Byte 3 = Flag
+- danach 5 Einträge à 3 Bytes: int16 LE ÷10 °C + uint8 Feuchte;
+  `FF FF` = kein Wert → NaN
+- Ende: Paket mit anderem Opcode
+
+## 3b. Historie: TP357S-Variante (andere Protokollfamilie!)
+
+Erkennung am Namen: `TP357S` im Advertised Name. `0xa6/0xa7/0xa8`
+liefern hier **nur einen Live-Echo**, keine Historie.
+
+Reihenfolge pro Verbindung:
+
+1. CCCD `01 00` schreiben (bleak `start_notify`)
+2. **Datetime-Sync (Pflicht-Handshake)**, sonst keine History-Antwort:
+
+   ```
+   a5 YY MM DD HH MM SS DOW CS
+   ```
+
+   YY = Jahr − 2000, DOW 1=Sonntag…7=Samstag, CS = `sum(vorheriger Bytes) & 0xFF`.
+   Antwort: `0xc2`-Livepaket, dann `a5 01 13 5a`.
+3. Drei Writes, ~200 ms Abstand:
+
+   ```
+   cc cc 02 01 00 00 01 04 66 66          # Session-Init
+   cc cc 04 00 00 00 00 04 66 66          # Offset (vom Firmware ignoriert)
+   cc cc 01 09 00 00 00 YY MM DD HH MM SS NL NH CS 66 66   # Datenanfrage
+   ```
+
+   NL NH = Anzahl Einträge, **uint16 little-endian** (max 65535).
+   CS = `sum(Bytes ab 0x01 bis vor CS) & 0xFF`.
+
+Antwort-Strom (viele Chunks à ~50 Bytes, zwischen ~1500–2000 Einträgen/s):
+
+```
+cc cc 01 [N2 N1 N0] 00 [RRR][RRR]... [CS] 66 66
+```
+
+- `N2 N1 N0` = 3 Byte LE = `(records * 3) + 1`
+- Eintrag: int16 LE ÷10 °C + uint8 Feuchte
+- Reihenfolge: **neuester zuerst**, Intervall 1 Minute
+- CS = `sum(innerer Bytes bis vor CS) & 0xFF`
+- Chunks zwischen `cc cc` und `66 66` einfach konkatenieren;
+  `0xc2`-Pakete (7 Bytes) können dazwischen eingeschoben werden
+
+Grenzen: Firmware ignoriert Anfragen > 28800 Einträge (= 20 Tage). Ein
+Batteriewechsel löscht die Historie vermutlich. Der Sync muss **jede
+neue Verbindung** wiederholt werden.
+
+## 4. Echte Messdaten (Scan 2026-11-06, Windows/Bleak)
+
+```
+c2 ff 00 31 22 0b 01   ->  T=25.5 °C  rH=49 %  Batt=100 %  (mfrKey=0xffc2)
+c2 06 01 30 22 0b 01   ->  T=26.2 °C  rH=48 %  Batt=100 %  (mfrKey=0x06c2)
+```
+
+Die "Company-ID" ändert sich mit der Temperatur (Byte 1 = Temp-Low-Byte),
+was beweist, dass der ganze Frame ab Byte 0 Payload ist.
+
+## 5. Offen / zu verifizieren am echten Gerät
+
+- Byte 5–6 (`0b 01`) der Advertising-Daten: Funktion unbekannt
+- Historie tatsächlich vorhanden? (Sensor ggf. nach Batteriewechsel leer)
+- GATT-Test: Verbindung, 0xa5-Handshake und 0xcccc-Download once gegen
+  das Gerät fahren, bevor die App-Implementierung darauf aufbaut
+- Batterie-Formel der GATT-Benachrichtigung `0xc2 ... XX` (Byte 6) unbekannt
