@@ -53,6 +53,10 @@ class HistoryClient(private val context: Context) {
         val requestTimeMs: Long,
         val records: List<Pair<Double, Int>>,
         val complete: Boolean,
+        /** Tatsächlich angefragte Einträge (der Retry fragt weniger an). */
+        val requested: Int,
+        /** Ob überhaupt ein `cc cc`-Rahmen begann (sonst: Anfrage ignoriert). */
+        val streamStarted: Boolean = true,
     )
 
     companion object {
@@ -70,6 +74,15 @@ class HistoryClient(private val context: Context) {
 
         /** Ohne neue Notification gilt der Strom als verloren. */
         private const val STALL_IDLE_MS = 15_000L
+
+        /**
+         * Beginnt bis dahin kein Rahmen, kommt keiner mehr (normal: < 200 ms
+         * nach dem dritten Kommando) – nicht 15 s auf Stille warten.
+         */
+        private const val STREAM_START_TIMEOUT_MS = 6_000L
+
+        /** Live-Notify `c2 00 00 TL TH HH XX` ist immer genau 7 Bytes lang. */
+        private const val LIVE_PACKET_SIZE = 7
 
         private const val WRITE_ACK_TIMEOUT_MS = 1_000L
         private const val CCCD_ACK_TIMEOUT_MS = 5_000L
@@ -171,43 +184,37 @@ class HistoryClient(private val context: Context) {
         timeoutSeconds: Long = 90,
     ): FetchResult {
         val wanted = count.coerceIn(1, MAX_RECORDS)
-        // Versuch 1: gewuenschte Anzahl. Versuch 2 mit kleinerer Anzahl, wenn
-        // der erste Anlauf gar keine oder nur einen Teil geliefert hat: ein
-        // vollstaendiger 24-h-Rahmen ist fuer die Lueckenrechnung wertvoller
-        // als ein abgebrochener 7-Tage-Rahmen (gleiches Fenster von hinten).
-        val attempts = if (wanted > SMALL_RETRY_COUNT) {
-            listOf(wanted, SMALL_RETRY_COUNT)
-        } else {
-            listOf(wanted)
-        }
         var lastFailure: Exception? = null
-        var best: FetchResult? = null
-        for (attempt in attempts) {
-            try {
-                val result = withTimeoutOrNull(timeoutSeconds * 1000) {
-                    connectAndFetch(device, attempt)
-                } ?: throw HistoryException("Historie nach ${timeoutSeconds}s nicht fertig")
-                if (result.records.isEmpty()) {
-                    lastFailure = HistoryException("Leere Antwort des Sensors")
-                    continue
-                }
-                // Ohne Paging liefern alle Anfragen die N neuesten Eintraege:
-                // nur die Anzahl zaehlt, komplett bricht bei gleichem Stand ab.
-                if (result.complete && (best == null || result.records.size >= best.records.size)) {
-                    return result
-                }
-                if (best == null || result.records.size > best.records.size) {
-                    best = result
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastFailure = e
-            }
+
+        suspend fun attempt(n: Int): FetchResult? = try {
+            withTimeoutOrNull(timeoutSeconds * 1000) { connectAndFetch(device, n) }
+                ?: throw HistoryException("Historie nach ${timeoutSeconds}s nicht fertig")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Anlauf mit $n Eintraegen: ${e.message}")
+            lastFailure = e
+            null
         }
-        // Teilstand ist besser als ein Fehler: Daten uebernehmen
-        best?.let { return it }
-        throw lastFailure ?: HistoryException("Historie-Download fehlgeschlagen")
+
+        val first = attempt(wanted)
+        if (first != null && first.records.isNotEmpty() &&
+            (first.complete || wanted <= SMALL_RETRY_COUNT)
+        ) {
+            return first
+        }
+        if (wanted <= SMALL_RETRY_COUNT) {
+            throw lastFailure ?: HistoryException("Leere Antwort des Sensors")
+        }
+
+        // Stream brach ab oder Verbindung scheiterte: kleiner Anlauf; ein
+        // vollständiger 24-h-Rahmen ist für die Lückenrechnung wertvoller
+        // als ein abgebrochener großer (gleiches Fenster von hinten).
+        val small = attempt(SMALL_RETRY_COUNT)
+        val best = listOfNotNull(first, small)
+            .filter { it.records.isNotEmpty() }
+            .maxWithOrNull(compareBy<FetchResult>({ it.complete }, { it.records.size }))
+        return best ?: throw lastFailure ?: HistoryException("Historie-Download fehlgeschlagen")
     }
 
     @SuppressLint("MissingPermission")
@@ -259,15 +266,20 @@ class HistoryClient(private val context: Context) {
             // 3) Stream einsammeln bis 66 66; bei Stille oder Link-Abbruch
             //    den Teilstand liefern (Salvage), statt alles zu verlieren.
             val startedAt = System.currentTimeMillis()
-            val buf = stream.awaitCompletion(STALL_IDLE_MS)
+            val buf = stream.awaitCompletion(STALL_IDLE_MS, STREAM_START_TIMEOUT_MS)
+            if (!stream.started) {
+                Log.i(TAG, "Kein Rahmen auf $count angefragte Eintraege (ignoriert)")
+                return FetchResult(requestTime, emptyList(), false, count, streamStarted = false)
+            }
             val records = decodeHistory(buf, allowPartial = true)
             val complete = hasTerminator(buf)
             Log.i(
                 TAG,
-                "Stream: ${buf.size} B in ${System.currentTimeMillis() - startedAt} ms, " +
+                "Stream: ${buf.size} B in ${System.currentTimeMillis() - startedAt} ms " +
+                    "(erstes Byte ${stream.firstByteAt - requestTime} ms nach Anfrage), " +
                     "${records.size} Eintraege (von $count angefragt), komplett=$complete"
             )
-            return FetchResult(requestTime, records, complete)
+            return FetchResult(requestTime, records, complete, count)
         } finally {
             gatt.disconnect()
             gatt.close()
@@ -330,7 +342,16 @@ class HistoryClient(private val context: Context) {
      */
     private class NotificationStream {
         private val buf = ByteArrayOutputStream()
-        private var started = false
+
+        /** Ein `cc cc`-Rahmen hat begonnen. */
+        @Volatile
+        var started = false
+            private set
+
+        /** Zeitpunkt des Rahmenbeginns (für die Latenz im Log). */
+        @Volatile
+        var firstByteAt = 0L
+            private set
         private var done = false
         private var lastByte = 0.toByte()
         private var secondLastByte = 0.toByte()
@@ -342,6 +363,7 @@ class HistoryClient(private val context: Context) {
         fun reset() {
             buf.reset()
             started = false
+            firstByteAt = 0L
             done = false
             lastByte = 0
             secondLastByte = 0
@@ -356,10 +378,15 @@ class HistoryClient(private val context: Context) {
                 data.size >= 2 && data[0] == 0xCC.toByte() &&
                     data[1] == 0xCC.toByte() -> {
                     buf.reset()
+                    if (!started) firstByteAt = System.currentTimeMillis()
                     started = true
                     true
                 }
-                started -> data.isEmpty() || data[0] != 0xC2.toByte()
+                // Eingestreute Live-Pakete erkennt man an Opcode UND Länge:
+                // ein Datenchunk kann selbst mit 0xc2 beginnen (Temp-Low-Byte
+                // von 19,4 °C) und darf dann nicht verworfen werden – genau
+                // das kostete am 2026-11-06 150 B im 28800er-Transfer.
+                started -> !isLivePacket(data)
                 else -> false // Sync-Quittierung / Live vor dem Stream
             }
             if (!append) return
@@ -381,15 +408,26 @@ class HistoryClient(private val context: Context) {
             ch.trySend(Unit)
         }
 
+        private fun isLivePacket(data: ByteArray): Boolean =
+            data.size == LIVE_PACKET_SIZE && data[0] == 0xC2.toByte()
+
         /** Verbindungsabbruch: Teilstand sofort freigeben statt auf Stille warten. */
         fun onDisconnect() {
             wakeups?.close()
         }
 
-        suspend fun awaitCompletion(idleMs: Long): ByteArray {
+        /**
+         * @param idleMs Stille, nach der der Teilstand geliefert wird
+         * @param startTimeoutMs beginnt bis dahin kein Rahmen, wird
+         *   abgebrochen (Anfrage ignoriert)
+         */
+        suspend fun awaitCompletion(idleMs: Long, startTimeoutMs: Long): ByteArray {
             val ch = wakeups ?: throw HistoryException("Stream nicht initialisiert")
+            val calledAt = System.currentTimeMillis()
             while (!done) {
-                val remaining = idleMs - (System.currentTimeMillis() - lastRxAt)
+                val now = System.currentTimeMillis()
+                var remaining = idleMs - (now - lastRxAt)
+                if (!started) remaining = minOf(remaining, startTimeoutMs - (now - calledAt))
                 if (remaining <= 0) break // Stille -> Teilstand liefern
                 val woke = withTimeoutOrNull(remaining) { ch.receiveCatching().getOrNull() }
                 if (woke == null) break // Timeout oder Link weg

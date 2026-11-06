@@ -173,6 +173,13 @@ Durchgeführt mit `tools/ble/gatt_stage.py` und `gatt_bisect.py`
   Ohne beide bricht der Stream auch auf Android nach wenigen hundert
   Bytes ab. Die App fordert 247 an (verhandelt wurden 512) und loggt
   Ergebnis sowie Stream-Statistik unter Tag `HistoryClient`.
+- **28800 Einträge (voller Speicher) gehen ebenfalls durch:** 86410 B in
+  13,6 s, erstes Byte ~0,6 s nach der Anfrage. Der erste Versuch scheiterte
+  mit „deklariert 86401, erhalten 86251“: Es fehlte genau ein 150-B-Chunk.
+  Ursache war der Filter für eingestreute Live-Pakete: Er verwarf jeden
+  Chunk mit erstem Byte `0xc2`, aber `0xc2` ist auch das Temperatur-Low-Byte
+  von 19,4 °C. Live-Pakete werden jetzt nur bei **Opcode `0xc2` und genau
+  7 Bytes Länge** verworfen.
 - **Kein Paging:** Das Gerät liefert immer die *N neuesten* Einträge
   (Abschnitt 3). Eine Teilstand-Lücke heilt deshalb nie von selbst –
   die App prüft, ob die Kette unten bis zum Ziel reicht, und holt bei
@@ -183,7 +190,7 @@ Durchgeführt mit `tools/ble/gatt_stage.py` und `gatt_bisect.py`
 - Byte 5–6 (`0b 01`) der Advertising-Daten: Funktion unbekannt
 - Historie nach Batteriewechsel evtl. leer (laut pasky löscht ein
   Batteriewechsel den Puffer)
-- Am Android-Gerät: läuft der volle 28800-Einträge-Download (20 Tage)?
+- ~~Am Android-Gerät: läuft der volle 28800-Einträge-Download?~~ Ja (4c).
   7 Tage/10140 liefen in 4,8 s komplett (Abschnitt 4c); die App begrenzt
   auf `MAX_RECORDS = 28800`.
 - Batterie-Formel der GATT-Benachrichtigung `0xc2 ... XX` (Byte 6) unbekannt

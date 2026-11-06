@@ -9,6 +9,8 @@ import androidx.room.Room
 import de.hirsch.airsensor.ble.HistoryClient
 import de.hirsch.airsensor.ble.SensorScanner
 import de.hirsch.airsensor.data.AirsensorDatabase
+import de.hirsch.airsensor.data.BackfillPlanner
+import de.hirsch.airsensor.data.HistoryPoint
 import de.hirsch.airsensor.data.Measurement
 import de.hirsch.airsensor.data.MeasurementDao
 import de.hirsch.airsensor.data.MeasurementKind
@@ -16,24 +18,43 @@ import de.hirsch.airsensor.location.LocationProvider
 import de.hirsch.airsensor.physics.Conditions
 import de.hirsch.airsensor.physics.Recommendation
 import de.hirsch.airsensor.physics.recommend
+import de.hirsch.airsensor.ui.ChartQuery
+import de.hirsch.airsensor.ui.ChartViewport
 import de.hirsch.airsensor.weather.OpenMeteo
 import de.hirsch.airsensor.weather.OutdoorReading
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 enum class HistoryRange(val label: String, val millis: Long) {
     HOURS_24("24 h", TimeUnit.DAYS.toMillis(1)),
     DAYS_7("7 Tage", TimeUnit.DAYS.toMillis(7)),
-    DAYS_20("20 Tage", TimeUnit.DAYS.toMillis(20)),
+    DAYS_30("30 Tage", TimeUnit.DAYS.toMillis(30)),
+    DAYS_90("90 Tage", TimeUnit.DAYS.toMillis(90)),
+    YEAR_1("1 Jahr", TimeUnit.DAYS.toMillis(365)),
 }
 
-/** Sensor-Historie wird nach 60 Tagen aus der DB gefegt (Sensor speichert ~20). */
-private const val HISTORY_CUTOFF_DAYS = 60L
+/**
+ * Der Sensor hält nur ~20 Tage; die App sammelt bei jedem Download weiter
+ * und behält die Historie 2 Jahre (≈ 1 Mio. Zeilen, einige 10 MB).
+ */
+private const val HISTORY_RETENTION_DAYS = 730L
+
+/** Ältester vom Sensor nachweislich lieferbarer Zeitpunkt (nach Batteriewechsel). */
+private const val PREF_SENSOR_FLOOR_MS = "sensorHistoryFloorMs"
+
+private val CHART_KINDS = listOf(MeasurementKind.INDOOR_HISTORY, MeasurementKind.INDOOR_LIVE)
 
 data class IndoorState(
     val conditions: Conditions,
@@ -51,12 +72,14 @@ data class UiState(
     val weatherBusy: Boolean = false,
 )
 
+@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
 
     private val dao: MeasurementDao = AirsensorDatabaseHolder.get(app).measurementDao()
     private val scanner = SensorScanner(app)
     private val historyClient = HistoryClient(app)
     private val locationProvider = LocationProvider(app)
+    private val prefs = app.getSharedPreferences("airsensor", Context.MODE_PRIVATE)
 
     private val indoorFlow = MutableStateFlow<IndoorState?>(null)
     private val outdoorFlow = MutableStateFlow<OutdoorReading?>(null)
@@ -70,6 +93,39 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
     private var scanning = false
 
     val historyRangeFlow = MutableStateFlow(HistoryRange.DAYS_7)
+
+    /** Aktueller Zoom-Ausschnitt des Verlaufs (bleibt beim Tab-Wechsel erhalten). */
+    val chartViewport = MutableStateFlow(ChartViewport(HistoryRange.DAYS_7.millis))
+
+    /** Uhr für live mitwandernde Fenster. */
+    private val minuteTicker = flow {
+        while (true) {
+            emit(System.currentTimeMillis())
+            delay(60_000)
+        }
+    }
+
+    /** Graphenpunkte für den sichtbaren Ausschnitt, Auflösung passend zum Zoom. */
+    val chartPoints: StateFlow<List<HistoryPoint>> = combine(
+        chartViewport.debounce(150),
+        minuteTicker,
+    ) { viewport, now -> ChartQuery.of(viewport.window(now)) }
+        .distinctUntilChanged()
+        .flatMapLatest { q -> dao.buckets(CHART_KINDS, q.fromMs, q.toMs, q.bucketMs) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Ältester Innenwert in der DB – linke Grenze beim Verschieben. */
+    val chartOldestMs: StateFlow<Long?> = dao.oldestFlow(CHART_KINDS)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    fun selectHistoryRange(range: HistoryRange) {
+        historyRangeFlow.value = range
+        chartViewport.value = ChartViewport(range.millis)
+    }
+
+    fun setChartViewport(viewport: ChartViewport) {
+        chartViewport.value = viewport
+    }
 
     val uiState: StateFlow<UiState> = combine(
         indoorFlow,
@@ -179,41 +235,50 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
                     .getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
                 val device = btManager.adapter.getRemoteDevice(address)
 
-                // Ziel: lückenlose Historie über den gewählten Zeitraum. Das
-                // Gerät liefert immer die N neuesten Einträge (kein Paging,
-                // s. PROTOCOL.md 3 / pytp357s "No real pagination"). Nach einem
-                // abgebrochenen Stream steht newest weiter vorn – nur das Delta
-                // zu newest zu holen würde die Lücke darunter nie schließen.
-                // Also: wenn die Kette unten nicht bis zum Ziel reicht, das
-                // ganze Fenster holen.
+                // Ziel: lückenlose Historie über den ganzen Sensorspeicher
+                // (20 Tage), unabhängig vom angezeigten Zeitraum. Das Gerät
+                // liefert immer die N neuesten Einträge (kein Paging,
+                // PROTOCOL.md 4c) – BackfillPlanner wählt N so, dass Lücken
+                // und ein zu kurzer Bestand geschlossen werden.
                 val now = System.currentTimeMillis()
-                val desiredStart = now - historyRangeFlow.value.millis
-                val oldest = dao.oldestTimestamp(MeasurementKind.INDOOR_HISTORY)
-                val newest = dao.newestTimestamp(MeasurementKind.INDOOR_HISTORY)
-                // 2 Min Toleranz: Randminuten am Anfang dürfen fehlen
-                val covered = oldest != null && oldest <= desiredStart + 120_000
-                val fromMs = if (covered) newest ?: desiredStart else desiredStart
-                // + 60 Einträge Überlappung, damit Randminuten sicher greifen
-                val count = ((now - fromMs) / 60_000 + 60)
-                    .coerceIn(1, HistoryClient.MAX_RECORDS.toLong())
-                    .toInt()
+                val sensorFloor = prefs.getLong(PREF_SENSOR_FLOOR_MS, 0L)
+                val windowStart = maxOf(
+                    now - HistoryClient.MAX_RECORDS * BackfillPlanner.MINUTE_MS,
+                    sensorFloor,
+                )
+                val kind = MeasurementKind.INDOOR_HISTORY
+                val count = BackfillPlanner.recordsToRequest(
+                    nowMs = now,
+                    windowStartMs = windowStart,
+                    oldestMs = dao.oldestTimestamp(kind),
+                    newestMs = dao.newestTimestamp(kind),
+                    gapStartMs = dao.newestGapStart(kind, windowStart, BackfillPlanner.MAX_STEP_MS),
+                    maxRecords = HistoryClient.MAX_RECORDS,
+                )
 
                 messageFlow.value = "Lade Historie ($count Einträge) …"
                 val result = historyClient.fetch(device, count)
                 val requestTime = result.requestTimeMs
                 val records = result.records
                 val base = requestTime / 60_000 * 60_000
-                val cutoff = now - TimeUnit.DAYS.toMillis(HISTORY_CUTOFF_DAYS)
+                val cutoff = now - TimeUnit.DAYS.toMillis(HISTORY_RETENTION_DAYS)
                 val items = records.mapIndexed { index, (tempC, humidity) ->
                     Measurement(
                         timestampMs = base - index * 60_000,
-                        kind = MeasurementKind.INDOOR_HISTORY,
+                        kind = kind,
                         tempC = tempC,
                         humidityPercent = humidity.toDouble(),
                     )
                 }.filter { it.timestampMs >= cutoff && it.timestampMs <= now }
                 dao.upsertAll(items)
-                dao.deleteOlderThan(MeasurementKind.INDOOR_HISTORY, cutoff)
+                dao.deleteOlderThan(kind, cutoff)
+                // Kompletter Rahmen, aber weniger als angefragt: mehr hat der
+                // Sensor nicht (z. B. nach Batteriewechsel). Merken, damit
+                // nicht bei jedem Start das volle Fenster erneut kommt.
+                if (result.complete && records.isNotEmpty() && records.size < result.requested) {
+                    val floor = base - (records.size - 1) * 60_000L
+                    prefs.edit().putLong(PREF_SENSOR_FLOOR_MS, floor).apply()
+                }
                 messageFlow.value = if (result.complete) {
                     "${items.size} Historie-Einträge übernommen"
                 } else {
@@ -230,11 +295,6 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
     fun clearMessage() {
         messageFlow.value = null
     }
-
-    fun historyFlow(range: HistoryRange) = dao.rangeFor(
-        listOf(MeasurementKind.INDOOR_HISTORY, MeasurementKind.INDOOR_LIVE),
-        System.currentTimeMillis() - range.millis,
-    )
 }
 
 /** Einmalige DB-Instanz pro Prozess (kein DI-Framework noetig). */

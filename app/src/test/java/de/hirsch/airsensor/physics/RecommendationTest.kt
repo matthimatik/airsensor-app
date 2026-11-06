@@ -112,4 +112,14 @@ class RecommendationTest {
             assertTrue("$kw muss 0 oder 1.1..2.0 sein", kw == 0.0 || kw in 1.1..2.0)
         }
     }
+
+    @Test
+    fun `begruendungen enthalten keine unformatierten Platzhalter`() {
+        // Regression 2026-11-06: Kondensat-Text zeigte "%.1f" (Format nur am 2. Literal)
+        val rec = recommend(Conditions(12.2, 84.0), Conditions(10.0, 94.0))
+        assertTrue(rec.condensationRisk)
+        rec.reasons.forEach { assertFalse(it, it.contains("%")) }
+        val condensation = rec.reasons.first { it.startsWith("Taupunkt innen") }
+        assertTrue(condensation, condensation.contains("(Δ -0"))
+    }
 }

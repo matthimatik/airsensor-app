@@ -77,7 +77,50 @@ interface MeasurementDao {
 
     @Query("DELETE FROM measurements WHERE kind = :kind AND timestampMs < :cutoffMs")
     suspend fun deleteOlderThan(kind: MeasurementKind, cutoffMs: Long)
+
+    /**
+     * Messwerte gemittelt pro Zeit-Bucket – hält die Punktzahl der Graphen
+     * unabhängig vom Zeitraum klein (1 Jahr = 525 600 Minutenwerte).
+     * Live- und Historiewerte derselben Minute fallen dabei zusammen.
+     */
+    @Query(
+        "SELECT (timestampMs / :bucketMs) * :bucketMs AS bucketStart, " +
+            "AVG(tempC) AS tempC, AVG(humidityPercent) AS humidityPercent " +
+            "FROM measurements WHERE kind IN (:kinds) " +
+            "AND timestampMs >= :fromMs AND timestampMs < :toMs " +
+            "GROUP BY bucketStart ORDER BY bucketStart ASC"
+    )
+    fun buckets(
+        kinds: List<MeasurementKind>,
+        fromMs: Long,
+        toMs: Long,
+        bucketMs: Long,
+    ): Flow<List<HistoryPoint>>
+
+    @Query("SELECT MIN(timestampMs) FROM measurements WHERE kind IN (:kinds)")
+    fun oldestFlow(kinds: List<MeasurementKind>): Flow<Long?>
+
+    /**
+     * Jüngster Eintrag ab [fromMs], hinter dem eine Lücke von mehr als
+     * [maxStepMs] klafft (der allerjüngste Eintrag zählt nicht). `null`, wenn
+     * die Kette ab [fromMs] bis zum neuesten Wert lückenlos ist.
+     */
+    @Query(
+        "SELECT MAX(a.timestampMs) FROM measurements a WHERE a.kind = :kind " +
+            "AND a.timestampMs >= :fromMs " +
+            "AND a.timestampMs < (SELECT MAX(timestampMs) FROM measurements WHERE kind = :kind) " +
+            "AND NOT EXISTS (SELECT 1 FROM measurements b WHERE b.kind = :kind " +
+            "AND b.timestampMs > a.timestampMs AND b.timestampMs <= a.timestampMs + :maxStepMs)"
+    )
+    suspend fun newestGapStart(kind: MeasurementKind, fromMs: Long, maxStepMs: Long): Long?
 }
+
+/** Ein gemittelter Graphenpunkt (Beginn des Buckets, Mittelwerte). */
+data class HistoryPoint(
+    val bucketStart: Long,
+    val tempC: Double,
+    val humidityPercent: Double,
+)
 
 @Database(entities = [Measurement::class], version = 1, exportSchema = false)
 @TypeConverters(Converters::class)

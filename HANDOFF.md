@@ -113,6 +113,24 @@ Rechte, Physik, Empfehlung, UI, Build grün). Offen:
    (10141 Einträge in der DB). Ursache der vorherigen Abbrüche war die
    fehlende MTU-Anhebung; Details in `PROTOCOL.md` Abschnitt 4c.
    Range-Selector (24 h/7/20 Tage) steuert das Nachlauffenster.
+   **v0.2 (2026-11-06):** Der Download zielt jetzt immer auf den ganzen
+   Sensorspeicher (20 Tage), unabhängig vom angezeigten Zeitraum
+   (`BackfillPlanner`: volles Fenster, ab jüngster Lücke oder nur Delta).
+   Die DB behält die Historie 2 Jahre, sodass sie über die 20 Tage
+   hinaus wächst. Holt ein kompletter Rahmen weniger Einträge als
+   angefragt, merkt sich die App den „Sensorboden“ (Prefs
+   `sensorHistoryFloorMs`).
+   Verlauf: Zeiträume 24 h/7/30/90 Tage/1 Jahr. Die Daten werden
+   per SQL in Buckets gemittelt, je nach Zoom mit 1 min bis 6 h
+   Auflösung. Gesten: Tippen/Ziehen liest Werte ab, zwei Finger
+   zoomen und verschieben, Doppeltipp setzt zurück. Kurven
+   (Temperatur, Taupunkt, rF, AF) lassen sich einzeln schalten, dazu
+   kommt eine Min/Max/Ø-Statistik des Ausschnitts.
+   **Am Pixel 8 verifiziert:** 28800 Einträge (20 Tage, Sensor läuft seit
+   17.10.2026) in 13,6 s komplett. Vorher scheiterte der Transfer am
+   Live-Paket-Filter (PROTOCOL.md 4c). Pinch-Zoom und Doppeltipp
+   sind am Gerät noch nicht getestet, weil adb keine Mehrfinger-Gesten
+   kann. Tippen/Ziehen und Zeitraumwechsel laufen.
 5. **Danach sammeln:** UI-Verbesserungen, Schwellwerte der Empfehlung,
    Zeitraster der Graphen, Verhalten bei leerem/fehlendem Sensor.
 

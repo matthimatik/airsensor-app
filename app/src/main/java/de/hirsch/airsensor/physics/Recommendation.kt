@@ -65,9 +65,11 @@ fun recommend(
     val margin = tdIn - surfaceTempC
     val condensationRisk = margin >= -config.condensationMarginK
     if (condensationRisk) {
-        reasons += "Taupunkt innen %.1f °C liegt an der Oberflächentemperatur %.1f °C " +
-            "(Δ %.1f K) – Kondensat am Fenster/Blech droht: heizen und lüften kombinieren."
-                .format(tdIn, surfaceTempC, margin)
+        // Klammern nötig: .format bindet sonst nur an das zweite Literal
+        reasons += (
+            "Taupunkt innen %.1f °C liegt an der Oberflächentemperatur %.1f °C " +
+                "(Δ %.1f K) – Kondensat am Fenster/Blech droht: heizen und lüften kombinieren."
+            ).format(tdIn, surfaceTempC, margin)
     }
 
     // --- Heizleistung aus dem Temperaturdefizit ----------------------------
