@@ -81,7 +81,7 @@ fun recommend(
     // --- Kondensationsgefahr: Oberflächentemperatur ≈ Außentemperatur -------
     val surfaceTempC = outdoor.tempC
     val margin = tdIn - surfaceTempC
-    val condensationRisk = margin >= -config.condensationMarginK
+    val condensationRisk = isCondensationRisk(indoor, outdoor, config)
     if (condensationRisk) {
         // Klammern nötig: .format bindet sonst nur an das zweite Literal
         reasons += (
@@ -115,7 +115,7 @@ fun recommend(
 
     // --- Lüften: absolute Feuchte vergleichen -------------------------------
     val deltaAf = afIn - afOut
-    val worthwhile = deltaAf >= config.ventilationDeltaAf
+    val worthwhile = isVentilationWorthwhile(indoor, outdoor, config)
     when {
         deltaAf >= config.ventilationDeltaAf ->
             reasons += "Innen %.1f g/m³, draußen %.1f g/m³ – Lüften senkt die Feuchte um %.1f g/m³."
