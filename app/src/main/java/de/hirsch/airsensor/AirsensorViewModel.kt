@@ -23,6 +23,7 @@ import de.hirsch.airsensor.ui.ChartViewport
 import de.hirsch.airsensor.weather.OpenMeteo
 import de.hirsch.airsensor.weather.OutdoorReading
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
@@ -55,6 +56,20 @@ private const val HISTORY_RETENTION_DAYS = 730L
 private const val PREF_SENSOR_FLOOR_MS = "sensorHistoryFloorMs"
 
 private val CHART_KINDS = listOf(MeasurementKind.INDOOR_HISTORY, MeasurementKind.INDOOR_LIVE)
+private val OUTDOOR_KINDS = listOf(MeasurementKind.OUTDOOR)
+
+/** Ab hier ist die Außenhistorie (Open-Meteo) schon geladen. */
+private const val PREF_OUTDOOR_COVERED_FROM_MS = "outdoorCoveredFromMs"
+private const val PREF_OUTDOOR_FETCHED_AT_MS = "outdoorHistoryFetchedAtMs"
+
+/** Außenhistorie höchstens so oft neu holen (stündliche Modellwerte). */
+private const val OUTDOOR_HISTORY_INTERVAL_MS = 3 * 60 * 60_000L
+
+/** Innen- und Außenpunkte für den sichtbaren Ausschnitt. */
+data class ChartData(
+    val indoor: List<HistoryPoint> = emptyList(),
+    val outdoor: List<HistoryPoint> = emptyList(),
+)
 
 data class IndoorState(
     val conditions: Conditions,
@@ -106,13 +121,18 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Graphenpunkte für den sichtbaren Ausschnitt, Auflösung passend zum Zoom. */
-    val chartPoints: StateFlow<List<HistoryPoint>> = combine(
+    val chartData: StateFlow<ChartData> = combine(
         chartViewport.debounce(150),
         minuteTicker,
     ) { viewport, now -> ChartQuery.of(viewport.window(now)) }
         .distinctUntilChanged()
-        .flatMapLatest { q -> dao.buckets(CHART_KINDS, q.fromMs, q.toMs, q.bucketMs) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .flatMapLatest { q ->
+            combine(
+                dao.buckets(CHART_KINDS, q.fromMs, q.toMs, q.bucketMs),
+                dao.buckets(OUTDOOR_KINDS, q.fromMs, q.toMs, q.bucketMs),
+            ) { indoor, outdoor -> ChartData(indoor, outdoor) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChartData())
 
     /** Ältester Innenwert in der DB – linke Grenze beim Verschieben. */
     val chartOldestMs: StateFlow<Long?> = dao.oldestFlow(CHART_KINDS)
@@ -215,11 +235,52 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     )
                 }
+                backfillOutdoorHistory(pos.latitude, pos.longitude)
             } catch (e: Exception) {
                 messageFlow.value = "Wetter-API fehlgeschlagen: ${e.message}"
             } finally {
                 weatherBusyFlow.value = false
             }
+        }
+    }
+
+    /**
+     * Stündliche Außenwerte für den Zeitraum der Sensor-Historie nachladen
+     * (Open-Meteo, max. 92 Tage). Näherung: Für die Vergangenheit kennt die
+     * App nur den aktuellen Standort. Läuft höchstens alle 3 h, oder wenn
+     * die Innenhistorie weiter zurückreicht als die schon geladenen Werte.
+     */
+    private suspend fun backfillOutdoorHistory(latitude: Double, longitude: Double) {
+        val now = System.currentTimeMillis()
+        val oldestIndoor = dao.oldestTimestamp(MeasurementKind.INDOOR_HISTORY)
+            ?: (now - TimeUnit.DAYS.toMillis(1))
+        val coveredFrom = prefs.getLong(PREF_OUTDOOR_COVERED_FROM_MS, Long.MAX_VALUE)
+        val fetchedAt = prefs.getLong(PREF_OUTDOOR_FETCHED_AT_MS, 0L)
+        val needsOlder = oldestIndoor < coveredFrom - 60 * 60_000L
+        if (!needsOlder && now - fetchedAt < OUTDOOR_HISTORY_INTERVAL_MS) return
+        try {
+            val days = ((now - oldestIndoor) / TimeUnit.DAYS.toMillis(1) + 1)
+                .coerceIn(1, OpenMeteo.MAX_PAST_DAYS.toLong()).toInt()
+            val readings = OpenMeteo.fetchHistory(latitude, longitude, days)
+            dao.upsertAll(
+                readings.map {
+                    Measurement(
+                        timestampMs = it.fetchedAtMs,
+                        kind = MeasurementKind.OUTDOOR,
+                        tempC = it.tempC,
+                        humidityPercent = it.humidityPercent,
+                    )
+                }
+            )
+            prefs.edit()
+                .putLong(PREF_OUTDOOR_FETCHED_AT_MS, now)
+                .putLong(PREF_OUTDOOR_COVERED_FROM_MS, minOf(coveredFrom, now - TimeUnit.DAYS.toMillis(days.toLong())))
+                .apply()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Außenhistorie ist ein Extra – aktuelle Werte bleiben gültig
+            messageFlow.value = "Außenhistorie fehlgeschlagen: ${e.message}"
         }
     }
 

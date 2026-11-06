@@ -1,6 +1,7 @@
 package de.hirsch.airsensor.weather
 
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -44,5 +45,31 @@ class OpenMeteoUrlTest {
         assertTrue(url.startsWith("https://api.open-meteo.com/v1/forecast?"))
         assertTrue(url.contains("current=temperature_2m,relative_humidity_2m"))
         assertTrue(url.contains("timezone=auto"))
+    }
+
+    @Test
+    fun historyUrlUsesDotsAndClampsPastDays() {
+        Locale.setDefault(Locale.GERMANY)
+
+        val url = OpenMeteo.buildHistoryUrl(52.12345, 13.12345, pastDays = 500)
+
+        assertTrue(url, url.contains("latitude=52.12345"))
+        assertTrue(url, url.contains("hourly=temperature_2m,relative_humidity_2m"))
+        assertTrue(url, url.contains("past_days=92"))
+        assertTrue(url, url.contains("timeformat=unixtime"))
+    }
+
+    @Test
+    fun hourlyReadingsDropFutureHoursAndNulls() {
+        val h = 3_600L
+        val out = OpenMeteo.hourlyReadings(
+            timesSec = listOf(0, h, 2 * h, 3 * h),
+            temps = listOf(10.0, null, 12.0, 13.0),
+            humidities = listOf(80.0, 81.0, 82.0, 83.0),
+            nowMs = 2 * h * 1000,
+        )
+        assertEquals(listOf(0L, 2 * h * 1000), out.map { it.fetchedAtMs })
+        assertEquals(12.0, out[1].tempC, 1e-9)
+        assertEquals(82.0, out[1].humidityPercent, 1e-9)
     }
 }

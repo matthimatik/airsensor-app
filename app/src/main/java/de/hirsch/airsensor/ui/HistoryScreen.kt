@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -41,6 +42,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -92,12 +94,30 @@ private fun Series.format(v: Double): String = when (this) {
 /** Kürzeste sichtbare Fensterbreite beim Hineinzoomen. */
 private const val MIN_SPAN_MS = 30 * 60_000L
 
+/** Außenwerte sind stündlich: so weit darf der nächste Außenpunkt entfernt sein. */
+private const val OUTDOOR_MATCH_MS = 90 * 60_000L
+
+/** Stündliche Außenwerte bis zu dieser Lücke verbinden. */
+private const val OUTDOOR_GAP_MS = 3 * 60 * 60_000L
+
+private val OutdoorDash = PathEffect.dashPathEffect(floatArrayOf(10f, 7f))
+
+private fun List<HistoryPoint>.toSamples(): List<Sample> {
+    val offset = bucketCenterOffset(this)
+    return map { Sample(it.bucketStart + offset, it.tempC, it.humidityPercent) }
+}
+
+/** Nächster Punkt zu [ms], aber nur wenn höchstens [toleranceMs] entfernt. */
+private fun List<Sample>.nearestWithin(times: List<Long>, ms: Long, toleranceMs: Long): Sample? =
+    getOrNull(nearestIndex(times, ms))?.takeIf { kotlin.math.abs(it.t - ms) <= toleranceMs }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(viewModel: AirsensorViewModel) {
     val range by viewModel.historyRangeFlow.collectAsStateWithLifecycle()
     val viewport by viewModel.chartViewport.collectAsStateWithLifecycle()
-    val points by viewModel.chartPoints.collectAsStateWithLifecycle()
+    val chartData by viewModel.chartData.collectAsStateWithLifecycle()
+    val points = chartData.indoor
     val oldestMs by viewModel.chartOldestMs.collectAsStateWithLifecycle()
 
     // Uhr, damit ein live-Fenster mitwandert
@@ -109,13 +129,14 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
     }
 
     var enabled by remember { mutableStateOf(setOf(Series.TEMP, Series.RH)) }
+    var showOutdoor by remember { mutableStateOf(true) }
     var selectedMs by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(range) { selectedMs = null }
 
-    val samples = remember(points) {
-        points.map { Sample(it.bucketStart + bucketCenterOffset(points), it.tempC, it.humidityPercent) }
-    }
+    val samples = remember(points) { points.toSamples() }
     val times = remember(samples) { samples.map { it.t } }
+    val outdoor = remember(chartData.outdoor) { chartData.outdoor.toSamples() }
+    val outdoorTimes = remember(outdoor) { outdoor.map { it.t } }
     val window = viewport.window(now)
     val isRangeView = viewport == ChartViewport(range.millis)
 
@@ -147,7 +168,10 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
         val shown = selectedMs?.let { ms ->
             samples.getOrNull(nearestIndex(times, ms))
         } ?: visible.lastOrNull()
-        Readout(shown, isSelection = selectedMs != null, bucketMs = bucketOf(points))
+        val shownOutdoor = if (showOutdoor && shown != null) {
+            outdoor.nearestWithin(outdoorTimes, shown.t, OUTDOOR_MATCH_MS)
+        } else null
+        Readout(shown, shownOutdoor, isSelection = selectedMs != null, bucketMs = bucketOf(points))
         Spacer(Modifier.height(6.dp))
 
         if (samples.isEmpty()) {
@@ -163,6 +187,8 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
         InteractiveChart(
             samples = samples,
             times = times,
+            outdoor = if (showOutdoor) outdoor else emptyList(),
+            outdoorTimes = if (showOutdoor) outdoorTimes else emptyList(),
             window = window,
             enabled = enabled,
             selectedMs = selectedMs,
@@ -186,6 +212,26 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            FilterChip(
+                selected = showOutdoor,
+                onClick = { showOutdoor = !showOutdoor },
+                label = { Text("Außen") },
+                leadingIcon = {
+                    Canvas(Modifier.size(width = 16.dp, height = 10.dp)) {
+                        drawLine(
+                            Color.White.copy(alpha = if (showOutdoor) 0.85f else 0.3f),
+                            Offset(0f, size.height / 2),
+                            Offset(size.width, size.height / 2),
+                            strokeWidth = 2.5f,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 5f)),
+                        )
+                    }
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = Color.White.copy(alpha = 0.12f),
+                    selectedLabelColor = Color.White,
+                ),
+            )
             Series.entries.forEach { s ->
                 val on = s in enabled
                 FilterChip(
@@ -210,12 +256,16 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
         Spacer(Modifier.height(8.dp))
 
         // ---- Statistik des Ausschnitts + Bedienhinweis --------------------
-        if (visible.isNotEmpty()) {
-            WindowStats(visible, enabled)
+        val visibleOutdoor = if (showOutdoor) {
+            outdoor.filter { it.t in window.startMs..window.endMs }
+        } else emptyList()
+        if (visible.isNotEmpty() || visibleOutdoor.isNotEmpty()) {
+            WindowStats(visible, visibleOutdoor, enabled)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "Tippen/Ziehen: ablesen · 2 Finger: zoomen & verschieben · Doppeltipp: zurück",
+                "Tippen/Ziehen: ablesen · 2 Finger: zoomen & verschieben · Doppeltipp: zurück" +
+                    if (showOutdoor) " · gestrichelt: außen (Open-Meteo)" else "",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
                 modifier = Modifier.weight(1f),
@@ -247,7 +297,7 @@ private fun bucketCenterOffset(points: List<HistoryPoint>): Long {
 }
 
 @Composable
-private fun Readout(sample: Sample?, isSelection: Boolean, bucketMs: Long) {
+private fun Readout(sample: Sample?, outdoor: Sample?, isSelection: Boolean, bucketMs: Long) {
     val dateFormat = remember { SimpleDateFormat("EE dd.MM. HH:mm", Locale.GERMAN) }
     Column(
         Modifier
@@ -261,13 +311,19 @@ private fun Readout(sample: Sample?, isSelection: Boolean, bucketMs: Long) {
         if (sample == null) {
             Text("–", style = MaterialTheme.typography.bodyMedium)
         } else {
-            ReadoutValues(sample, isSelection, bucketMs, dateFormat)
+            ReadoutValues(sample, outdoor, isSelection, bucketMs, dateFormat)
         }
     }
 }
 
 @Composable
-private fun ReadoutValues(sample: Sample, isSelection: Boolean, bucketMs: Long, dateFormat: SimpleDateFormat) {
+private fun ReadoutValues(
+    sample: Sample,
+    outdoor: Sample?,
+    isSelection: Boolean,
+    bucketMs: Long,
+    dateFormat: SimpleDateFormat,
+) {
     Column {
         val avg = if (bucketMs > 60_000L) " · Ø ${formatDuration(bucketMs)}" else ""
         Text(
@@ -276,26 +332,44 @@ private fun ReadoutValues(sample: Sample, isSelection: Boolean, bucketMs: Long, 
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
         )
         Spacer(Modifier.height(2.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Series.entries.forEach { s ->
-                val v = sample.value(s)
-                Text(
-                    if (v.isNaN()) "–" else s.format(v),
-                    color = s.color,
-                    fontWeight = if (s == Series.TEMP) FontWeight.SemiBold else FontWeight.Normal,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
+        ReadoutRow("innen", sample, alpha = 1f)
+        if (outdoor != null) ReadoutRow("außen", outdoor, alpha = 0.7f)
+    }
+}
+
+/** Eine Wertezeile; Spalten per weight, damit innen/außen untereinander stehen. */
+@Composable
+private fun ReadoutRow(label: String, sample: Sample, alpha: Float) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+            modifier = Modifier.width(36.dp),
+        )
+        Series.entries.forEach { s ->
+            val v = sample.value(s)
+            Text(
+                if (v.isNaN()) "–" else s.format(v),
+                color = s.color.copy(alpha = alpha),
+                fontWeight = if (s == Series.TEMP && alpha == 1f) FontWeight.SemiBold else FontWeight.Normal,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
 
 @Composable
-private fun WindowStats(visible: List<Sample>, enabled: Set<Series>) {
-    val lines = Series.entries.filter { it in enabled }.mapNotNull { s ->
-        val vals = visible.map { it.value(s) }.filter { !it.isNaN() }
-        if (vals.isEmpty()) return@mapNotNull null
-        "${s.label}: ${s.format(vals.min())} … ${s.format(vals.max())}  (Ø ${s.format(vals.average())})"
+private fun WindowStats(visible: List<Sample>, visibleOutdoor: List<Sample>, enabled: Set<Series>) {
+    fun line(prefix: String, list: List<Sample>, s: Series): String? {
+        val vals = list.map { it.value(s) }.filter { !it.isNaN() }
+        if (vals.isEmpty()) return null
+        return "$prefix${s.label}: ${s.format(vals.min())} … ${s.format(vals.max())}  (Ø ${s.format(vals.average())})"
+    }
+    val lines = Series.entries.filter { it in enabled }.flatMap { s ->
+        listOfNotNull(line("", visible, s), line("Außen ", visibleOutdoor, s))
     }
     Column(Modifier.padding(bottom = 4.dp)) {
         Text(
@@ -328,6 +402,8 @@ private fun formatDuration(ms: Long): String {
 private fun InteractiveChart(
     samples: List<Sample>,
     times: List<Long>,
+    outdoor: List<Sample>,
+    outdoorTimes: List<Long>,
     window: TimeWindow,
     enabled: Set<Series>,
     selectedMs: Long?,
@@ -437,12 +513,18 @@ private fun InteractiveChart(
             drawContext.canvas.nativeCanvas.drawText(label, lx, size.height - 6f, labelPaint)
         }
 
-        val visible = samples.filter { it.t >= window.startMs - window.spanMs / 50 && it.t <= window.endMs + window.spanMs / 50 }
-        if (visible.isEmpty()) return@Canvas
+        val margin = window.spanMs / 50
+        fun inView(p: Sample) = p.t >= window.startMs - margin && p.t <= window.endMs + margin
+        val visible = samples.filter(::inView)
+        // Außen: einen Punkt über den Rand hinaus, damit die Linie bis an den Rand reicht
+        val visibleOut = outdoor.filter { it.t >= window.startMs - OUTDOOR_GAP_MS && it.t <= window.endMs + OUTDOOR_GAP_MS }
+        if (visible.isEmpty() && visibleOut.isEmpty()) return@Canvas
 
-        // --- Y-Skalen aus dem sichtbaren Ausschnitt ------------------------
+        // --- Y-Skalen aus dem sichtbaren Ausschnitt (innen + außen) --------
         fun rangeOf(series: List<Series>): Pair<Double, Double>? {
-            val vals = series.flatMap { s -> visible.map { it.value(s) } }.filter { !it.isNaN() }
+            val vals = series.flatMap { s ->
+                visible.map { it.value(s) } + visibleOut.filter(::inView).map { it.value(s) }
+            }.filter { !it.isNaN() }
             return if (vals.isEmpty()) null else vals.min() to vals.max()
         }
         val leftSeries = Series.entries.filter { it.leftAxis && it in enabled }
@@ -493,12 +575,11 @@ private fun InteractiveChart(
         // --- Kurven (Lücken > 2,5 Buckets werden nicht verbunden) ---------
         val gapMs = ((visible.zipWithNext { a, b -> b.t - a.t }.minOrNull() ?: 60_000L) * 2.5).toLong()
             .coerceAtLeast(3 * 60_000L)
-        Series.entries.filter { it in enabled }.forEach { s ->
-            val scale = scaleOf(s) ?: return@forEach
+        fun pathOf(list: List<Sample>, s: Series, scale: AxisScale, maxGapMs: Long): Path {
             val path = Path()
             var prevT = Long.MIN_VALUE
             var started = false
-            visible.forEach { p ->
+            list.forEach { p ->
                 val v = p.value(s)
                 if (v.isNaN()) {
                     started = false
@@ -506,19 +587,33 @@ private fun InteractiveChart(
                 }
                 val px = x(p.t)
                 val py = y(scale.fraction(v))
-                if (!started || p.t - prevT > gapMs) path.moveTo(px, py) else path.lineTo(px, py)
+                if (!started || p.t - prevT > maxGapMs) path.moveTo(px, py) else path.lineTo(px, py)
                 started = true
                 prevT = p.t
             }
-            drawPath(
-                path,
-                s.color,
-                style = Stroke(
-                    width = if (s == Series.TEMP) 2.5f else 2f,
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round,
-                ),
-            )
+            return path
+        }
+        // Plotbereich beschneiden: Außenlinien reichen über den Rand hinaus
+        clipRect(padX, topPad, padX + plotW, topPad + plotH) {
+            Series.entries.filter { it in enabled }.forEach { s ->
+                val scale = scaleOf(s) ?: return@forEach
+                if (visibleOut.isNotEmpty()) {
+                    drawPath(
+                        pathOf(visibleOut, s, scale, maxOf(OUTDOOR_GAP_MS, gapMs)),
+                        s.color.copy(alpha = 0.7f),
+                        style = Stroke(width = 2f, cap = StrokeCap.Butt, join = StrokeJoin.Round, pathEffect = OutdoorDash),
+                    )
+                }
+                drawPath(
+                    pathOf(visible, s, scale, gapMs),
+                    s.color,
+                    style = Stroke(
+                        width = if (s == Series.TEMP) 2.5f else 2f,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round,
+                    ),
+                )
+            }
         }
 
         // --- Fadenkreuz ------------------------------------------------------
@@ -527,6 +622,7 @@ private fun InteractiveChart(
             val p = samples.getOrNull(idx) ?: return@let
             if (p.t < window.startMs || p.t > window.endMs) return@let
             val px = x(p.t)
+            val out = outdoor.nearestWithin(outdoorTimes, p.t, OUTDOOR_MATCH_MS)
             drawLine(
                 Color.White.copy(alpha = 0.5f),
                 Offset(px, topPad),
@@ -541,6 +637,12 @@ private fun InteractiveChart(
                     val c = Offset(px, y(scale.fraction(v)))
                     drawCircle(PanelBg, 6f, c)
                     drawCircle(s.color, 4.5f, c)
+                }
+                val ov = out?.value(s) ?: Double.NaN
+                if (!ov.isNaN()) {
+                    val c = Offset(x(out!!.t), y(scale.fraction(ov)))
+                    drawCircle(PanelBg, 5f, c)
+                    drawCircle(s.color.copy(alpha = 0.7f), 4f, c, style = Stroke(2f))
                 }
             }
         }
