@@ -122,4 +122,32 @@ class RecommendationTest {
         val condensation = rec.reasons.first { it.startsWith("Taupunkt innen") }
         assertTrue(condensation, condensation.contains("(Δ -0"))
     }
+
+    @Test
+    fun `volllast-schwelle ist einstellbar`() {
+        val inside = Conditions(12.0, 60.0) // 9 K unter 21 °C
+        val outside = Conditions(12.0, 60.0)
+        assertEquals(2.0, recommend(inside, outside).heaterKw, 1e-9)
+        // erst ab 17 K Volllast: 9 K -> (9-1)/(17-1) = halbe Spanne -> 1,55 -> 1,6 kW
+        val relaxed = recommend(inside, outside, VanConfig(fullPowerDeficitK = 17.0))
+        assertEquals(1.6, relaxed.heaterKw, 1e-9)
+    }
+
+    @Test
+    fun `zieltemperatur steuert die heizung`() {
+        val c = Conditions(19.0, 50.0)
+        assertTrue(recommend(c, c).heaterOn)
+        assertFalse(recommend(c, c, VanConfig(targetTempC = 18.5)).heaterOn)
+    }
+
+    @Test
+    fun `widerspruechliche werte werden konsistent gemacht`() {
+        val n = VanConfig(minHeaterKw = 2.5, maxHeaterKw = 1.5, ventilationDeltaAf = 5.0, fullVentDeltaAf = 2.0, fullPowerDeficitK = 1.0)
+            .normalized()
+        assertEquals(2.5, n.maxHeaterKw, 1e-9)
+        assertTrue(n.fullVentDeltaAf > n.ventilationDeltaAf)
+        assertTrue(n.fullPowerDeficitK > 1.0)
+        // und recommend() stürzt damit nicht ab
+        recommend(Conditions(5.0, 80.0), Conditions(2.0, 90.0), n)
+    }
 }

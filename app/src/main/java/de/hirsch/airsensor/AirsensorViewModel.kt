@@ -12,11 +12,13 @@ import de.hirsch.airsensor.data.AirsensorDatabase
 import de.hirsch.airsensor.data.BackfillPlanner
 import de.hirsch.airsensor.data.HistoryPoint
 import de.hirsch.airsensor.data.Measurement
+import de.hirsch.airsensor.data.VanConfigStore
 import de.hirsch.airsensor.data.MeasurementDao
 import de.hirsch.airsensor.data.MeasurementKind
 import de.hirsch.airsensor.location.LocationProvider
 import de.hirsch.airsensor.physics.Conditions
 import de.hirsch.airsensor.physics.Recommendation
+import de.hirsch.airsensor.physics.VanConfig
 import de.hirsch.airsensor.physics.recommend
 import de.hirsch.airsensor.ui.ChartQuery
 import de.hirsch.airsensor.ui.ChartViewport
@@ -95,6 +97,10 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
     private val historyClient = HistoryClient(app)
     private val locationProvider = LocationProvider(app)
     private val prefs = app.getSharedPreferences("airsensor", Context.MODE_PRIVATE)
+    private val configStore = VanConfigStore(prefs)
+
+    /** Schwellwerte der Empfehlung (Einstellungen); Änderungen wirken sofort. */
+    val vanConfig = MutableStateFlow(configStore.load())
 
     private val indoorFlow = MutableStateFlow<IndoorState?>(null)
     private val outdoorFlow = MutableStateFlow<OutdoorReading?>(null)
@@ -148,16 +154,15 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     val uiState: StateFlow<UiState> = combine(
-        indoorFlow,
-        outdoorFlow,
+        combine(indoorFlow, outdoorFlow, vanConfig, ::Triple),
         messageFlow,
         historyBusyFlow,
         weatherBusyFlow,
-    ) { indoor, outdoor, message, historyBusy, weatherBusy ->
+    ) { (indoor, outdoor, config), message, historyBusy, weatherBusy ->
         UiState(
             indoor = indoor,
             outdoor = outdoor,
-            recommendation = indoor?.let { buildRecommendation(it, outdoor) },
+            recommendation = indoor?.let { buildRecommendation(it, outdoor, config) },
             message = message,
             historyBusy = historyBusy,
             weatherBusy = weatherBusy,
@@ -171,10 +176,22 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
     private fun buildRecommendation(
         indoor: IndoorState,
         outdoor: OutdoorReading?,
+        config: VanConfig,
     ): Recommendation {
         val out = outdoor?.let { Conditions(it.tempC, it.humidityPercent) }
             ?: indoor.conditions
-        return recommend(indoor.conditions, out)
+        return recommend(indoor.conditions, out, config)
+    }
+
+    fun updateVanConfig(config: VanConfig) {
+        val normalized = config.normalized()
+        configStore.save(normalized)
+        vanConfig.value = normalized
+    }
+
+    fun resetVanConfig() {
+        configStore.reset()
+        vanConfig.value = VanConfig()
     }
 
     fun startScanning() {

@@ -14,11 +14,15 @@ import kotlin.math.roundToInt
  * - Heizleistung und Lüfterstufe aus dem Abstand zum Komfortbereich.
  */
 
+/**
+ * Schwellwerte der Empfehlung; in der App unter „Einstellungen“ änderbar
+ * (gespeichert über VanConfigStore).
+ */
 data class VanConfig(
     /** Zieltemperatur im Van (°C). */
     val targetTempC: Double = 21.0,
-    /** Untere Grenze des Komfortbereichs (°C). */
-    val comfortMinC: Double = 18.0,
+    /** Temperaturdefizit, ab dem die Heizung auf Volllast läuft (K); ab 1 K linear. */
+    val fullPowerDeficitK: Double = 8.0,
     /** Minimale Heizleistung (kW). */
     val minHeaterKw: Double = 1.1,
     /** Maximale Heizleistung (kW). */
@@ -31,7 +35,19 @@ data class VanConfig(
     val condensationMarginK: Double = 1.0,
     /** Unterschreitet die Außentemperatur diesen Wert, bleibt das Fenster zu. */
     val minOpenWindowTempC: Double = 8.0,
-)
+) {
+    /**
+     * Macht widersprüchliche Kombinationen konsistent: max. Heizleistung ≥
+     * min., volle Lüfterstufe oberhalb der Lüftungsschwelle, Volllast-
+     * Defizit über 1 K (sonst Division durch 0).
+     */
+    fun normalized(): VanConfig = copy(
+        maxHeaterKw = maxOf(maxHeaterKw, minHeaterKw),
+        fullVentDeltaAf = maxOf(fullVentDeltaAf, ventilationDeltaAf + 0.5),
+        fullPowerDeficitK = maxOf(fullPowerDeficitK, 1.5),
+        condensationMarginK = maxOf(condensationMarginK, 0.0),
+    )
+}
 
 data class Recommendation(
     /** Heizleistung in kW, 0.0 = aus; sonst zwischen config.minHeaterKw und maxHeaterKw. */
@@ -55,6 +71,8 @@ fun recommend(
     outdoor: Conditions,
     config: VanConfig = VanConfig(),
 ): Recommendation {
+    @Suppress("NAME_SHADOWING")
+    val config = config.normalized()
     val afIn = indoor.absoluteHumidity
     val afOut = outdoor.absoluteHumidity
     val tdIn = indoor.dewPoint
@@ -76,9 +94,9 @@ fun recommend(
     val deficitK = config.targetTempC - indoor.tempC
     val heaterKw = when {
         deficitK <= 0.0 -> 0.0
-        // volle Leistung ab 8 K Defizit, linear dazwischen ab 1 K
+        // volle Leistung ab fullPowerDeficitK, linear dazwischen ab 1 K
         else -> {
-            val t = ((deficitK - 1.0) / 7.0).coerceIn(0.0, 1.0)
+            val t = ((deficitK - 1.0) / (config.fullPowerDeficitK - 1.0)).coerceIn(0.0, 1.0)
             val kw = config.minHeaterKw + t * (config.maxHeaterKw - config.minHeaterKw)
             (kw * 10).roundToInt() / 10.0
         }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -34,6 +35,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import de.hirsch.airsensor.ui.AirsensorTheme
 import de.hirsch.airsensor.ui.DashboardScreen
 import de.hirsch.airsensor.ui.HistoryScreen
+import de.hirsch.airsensor.ui.SettingsScreen
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
@@ -117,6 +119,12 @@ fun AirsensorApp(viewModel: AirsensorViewModel = viewModel()) {
                     icon = { Icon(Icons.Default.History, contentDescription = null) },
                     label = { Text("Verlauf") },
                 )
+                NavigationBarItem(
+                    selected = tab == 2,
+                    onClick = { tab = 2 },
+                    icon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                    label = { Text("Einstellungen") },
+                )
             }
         },
     ) { padding ->
@@ -132,6 +140,15 @@ fun AirsensorApp(viewModel: AirsensorViewModel = viewModel()) {
                     onBackfill = viewModel::backfillHistory,
                 )
                 1 -> HistoryScreen(viewModel)
+                2 -> {
+                    val config by viewModel.vanConfig.collectAsStateWithLifecycle()
+                    SettingsScreen(
+                        state = state,
+                        config = config,
+                        onChange = viewModel::updateVanConfig,
+                        onReset = viewModel::resetVanConfig,
+                    )
+                }
             }
             Spacer(Modifier.height(4.dp))
         }
