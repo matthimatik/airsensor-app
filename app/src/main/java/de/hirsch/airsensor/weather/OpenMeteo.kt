@@ -6,6 +6,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 
 data class OutdoorReading(
     val tempC: Double,
@@ -20,9 +21,11 @@ data class OutdoorReading(
  */
 object OpenMeteo {
 
+    // Locale.US zwingt Punkt als Dezimaltrenner – die deutsche Default-Locale
+    // des Handys würde "52,12345" liefern und Open-Meteo antwortet HTTP 400.
     fun buildUrl(latitude: Double, longitude: Double): String =
         "https://api.open-meteo.com/v1/forecast" +
-            "?latitude=%.5f&longitude=%.5f".format(latitude, longitude) +
+            "?latitude=%.5f&longitude=%.5f".format(Locale.US, latitude, longitude) +
             "&current=temperature_2m,relative_humidity_2m" +
             "&timezone=auto"
 
