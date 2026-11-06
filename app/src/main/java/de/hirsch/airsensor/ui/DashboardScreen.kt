@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Window
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -48,6 +49,7 @@ import de.hirsch.airsensor.WarningAction
 import de.hirsch.airsensor.WarningLevel
 import de.hirsch.airsensor.dashboardWarnings
 import kotlinx.coroutines.delay
+import de.hirsch.airsensor.physics.ForecastAdvice
 import de.hirsch.airsensor.physics.MoldSummary
 import de.hirsch.airsensor.physics.Recommendation
 import de.hirsch.airsensor.weather.OutdoorReading
@@ -109,6 +111,7 @@ fun DashboardScreen(
         state.recommendation?.let {
             RecommendationCard(
                 it,
+                advice = state.forecastAdvice,
                 outsideMissing = state.outdoor == null,
                 indoorStaleSinceMs = state.indoor?.lastSeenMs?.takeIf { indoorStale },
             )
@@ -291,7 +294,12 @@ private fun OutdoorCard(
 }
 
 @Composable
-private fun RecommendationCard(rec: Recommendation, outsideMissing: Boolean, indoorStaleSinceMs: Long?) {
+private fun RecommendationCard(
+    rec: Recommendation,
+    advice: ForecastAdvice?,
+    outsideMissing: Boolean,
+    indoorStaleSinceMs: Long?,
+) {
     PanelCard(title = "Empfehlung") {
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             RecommendationValue(
@@ -336,6 +344,37 @@ private fun RecommendationCard(rec: Recommendation, outsideMissing: Boolean, ind
             Row(modifier = Modifier.padding(bottom = 4.dp)) {
                 Text("•  ", color = Teal)
                 Text(reason, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        // ---- Vorausschau aus der Vorhersage (#17) ------------------------
+        if (advice != null) {
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.Schedule,
+                    contentDescription = null,
+                    tint = SkyBlue,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "Vorausschau (Vorhersage, Innenklima unverändert)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SkyBlue,
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            val warn = advice.condensationStartsAt != null || advice.condensationPersists
+            advice.reasons.forEach { reason ->
+                val isRisk = reason.startsWith("Kondensat") || reason.startsWith("Jetzt lüften")
+                Row(modifier = Modifier.padding(bottom = 4.dp)) {
+                    Text("•  ", color = if (warn && isRisk) Amber else SkyBlue)
+                    Text(
+                        reason,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (warn && isRisk) Amber else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
             }
         }
     }

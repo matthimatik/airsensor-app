@@ -25,6 +25,8 @@ import de.hirsch.airsensor.data.MeasurementKind
 import de.hirsch.airsensor.location.LocationProvider
 import de.hirsch.airsensor.physics.Conditions
 import de.hirsch.airsensor.physics.ClimatePoint
+import de.hirsch.airsensor.physics.ForecastAdvice
+import de.hirsch.airsensor.physics.forecastAdvice
 import de.hirsch.airsensor.physics.MoldSummary
 import de.hirsch.airsensor.physics.Recommendation
 import de.hirsch.airsensor.physics.moldSummary
@@ -54,6 +56,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -116,6 +119,16 @@ data class UiState(
     val weatherBusy: Boolean = false,
     /** Warum Außenwerte fehlen oder veraltet sind (kein GPS, API-Fehler), sonst null. */
     val outdoorProblem: String? = null,
+    /** Vorausschau aus der Wettervorhersage (#17), null ohne Vorhersage. */
+    val forecastAdvice: ForecastAdvice? = null,
+)
+
+/** Eingänge der Empfehlung (gebündelt, weil combine() typisiert max. 5 Flows nimmt). */
+private data class AdviceInputs(
+    val indoor: IndoorState?,
+    val outdoor: OutdoorReading?,
+    val config: VanConfig,
+    val forecast: List<ClimatePoint>,
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -208,17 +221,33 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
         chartViewport.value = viewport
     }
 
+    /** Gespeicherte 24-h-Vorhersage (#16) als Klimapunkte. */
+    private val forecastPoints = dao.range(MeasurementKind.OUTDOOR_FORECAST, 0L)
+        .map { list -> list.map { ClimatePoint(it.timestampMs, it.tempC, it.humidityPercent) } }
+
+    private val adviceClock = SimpleDateFormat("HH:mm", Locale.GERMAN)
+
     val uiState: StateFlow<UiState> = combine(
-        combine(indoorFlow, outdoorFlow, vanConfig, ::Triple),
+        combine(indoorFlow, outdoorFlow, vanConfig, forecastPoints, ::AdviceInputs),
         messageFlow,
         historyBusyFlow,
         weatherBusyFlow,
         outdoorProblemFlow,
-    ) { (indoor, outdoor, config), message, historyBusy, weatherBusy, outdoorProblem ->
+    ) { (indoor, outdoor, config, forecast), message, historyBusy, weatherBusy, outdoorProblem ->
         UiState(
             indoor = indoor,
             outdoor = outdoor,
             recommendation = indoor?.let { buildRecommendation(it, outdoor, config) },
+            forecastAdvice = indoor?.let {
+                forecastAdvice(
+                    indoor = it.conditions,
+                    outdoorNow = outdoor?.let { o -> Conditions(o.tempC, o.humidityPercent) },
+                    forecast = forecast,
+                    config = config,
+                    nowMs = System.currentTimeMillis(),
+                    formatTime = { t -> adviceClock.format(Date(t)) },
+                )
+            },
             message = message,
             historyBusy = historyBusy,
             weatherBusy = weatherBusy,
