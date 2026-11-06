@@ -24,6 +24,12 @@ enum class MeasurementKind {
 
     /** Wetter-API am GPS-Standort. */
     OUTDOOR,
+
+    /**
+     * Vorhersage der nächsten 24 h am aktuellen Standort (#16). Wird bei
+     * jedem Wetter-Update komplett ersetzt, überschreibt nie [OUTDOOR].
+     */
+    OUTDOOR_FORECAST,
 }
 
 @Entity(
@@ -79,6 +85,9 @@ interface MeasurementDao {
 
     @Query("DELETE FROM measurements WHERE kind = :kind AND timestampMs < :cutoffMs")
     suspend fun deleteOlderThan(kind: MeasurementKind, cutoffMs: Long)
+
+    @Query("DELETE FROM measurements WHERE kind = :kind")
+    suspend fun deleteKind(kind: MeasurementKind)
 
     /**
      * Messwerte gemittelt pro Zeit-Bucket – hält die Punktzahl der Graphen

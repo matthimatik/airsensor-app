@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.Room
+import androidx.room.withTransaction
 import de.hirsch.airsensor.ble.HistoryClient
 import de.hirsch.airsensor.ble.SensorScanner
 import de.hirsch.airsensor.data.AirsensorDatabase
@@ -120,7 +121,8 @@ data class UiState(
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
 
-    private val dao: MeasurementDao = AirsensorDatabaseHolder.get(app).measurementDao()
+    private val database = AirsensorDatabaseHolder.get(app)
+    private val dao: MeasurementDao = database.measurementDao()
     private val locationDao: LocationDao = AirsensorDatabaseHolder.get(app).locationDao()
     private val scanner = SensorScanner(app)
     private val historyClient = HistoryClient(app)
@@ -262,7 +264,8 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
             var from = start
             while (from <= now) {
                 val to = from + chunk
-                csv.rows(dao.between(from, to), locationDao.between(from, to)).forEach {
+                val measured = dao.between(from, to).filter { it.kind != MeasurementKind.OUTDOOR_FORECAST }
+                csv.rows(measured, locationDao.between(from, to)).forEach {
                     w.write(it)
                     w.newLine()
                     rows++
@@ -343,6 +346,7 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
                 rememberLocation(pos.latitude, pos.longitude)
+                refreshForecast(pos.latitude, pos.longitude)
                 backfillOutdoorHistory()
             } catch (e: CancellationException) {
                 throw e
@@ -351,6 +355,34 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 weatherBusyFlow.value = false
             }
+        }
+    }
+
+    /**
+     * Ersetzt die gespeicherte 24-h-Vorhersage am aktuellen Standort (#16).
+     * Fehler sind nicht fatal: dann bleibt die alte Vorhersage stehen.
+     */
+    private suspend fun refreshForecast(latitude: Double, longitude: Double) {
+        try {
+            val readings = OpenMeteo.fetchForecast(latitude, longitude)
+            if (readings.isEmpty()) return
+            database.withTransaction {
+                dao.deleteKind(MeasurementKind.OUTDOOR_FORECAST)
+                dao.upsertAll(
+                    readings.map {
+                        Measurement(
+                            timestampMs = it.fetchedAtMs,
+                            kind = MeasurementKind.OUTDOOR_FORECAST,
+                            tempC = it.tempC,
+                            humidityPercent = it.humidityPercent,
+                        )
+                    }
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("Outdoor", "Vorhersage fehlgeschlagen: ${e.message}")
         }
     }
 

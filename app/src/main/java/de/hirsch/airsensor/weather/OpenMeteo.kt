@@ -29,6 +29,53 @@ object OpenMeteo {
             "&current=temperature_2m,relative_humidity_2m" +
             "&timezone=auto"
 
+    /** Stündliche Vorhersage ab heute (2 Kalendertage decken immer 24 h ab). */
+    fun buildForecastUrl(latitude: Double, longitude: Double): String =
+        "https://api.open-meteo.com/v1/forecast" +
+            "?latitude=%.5f&longitude=%.5f".format(Locale.US, latitude, longitude) +
+            "&hourly=temperature_2m,relative_humidity_2m" +
+            "&forecast_days=2&timeformat=unixtime&timezone=GMT"
+
+    /** Vorhersagehorizont (#16). */
+    const val FORECAST_HORIZON_MS = 24 * 60 * 60_000L
+
+    /**
+     * Nur künftige Stunden in (nowMs, nowMs + horizonMs], ohne `null`-Werte.
+     */
+    internal fun forecastReadings(
+        timesSec: List<Long>,
+        temps: List<Double?>,
+        humidities: List<Double?>,
+        nowMs: Long,
+        horizonMs: Long = FORECAST_HORIZON_MS,
+    ): List<OutdoorReading> =
+        timesSec.indices.mapNotNull { i ->
+            val t = timesSec[i] * 1000
+            val temp = temps.getOrNull(i)
+            val hum = humidities.getOrNull(i)
+            if (t <= nowMs || t > nowMs + horizonMs || temp == null || hum == null) null
+            else OutdoorReading(tempC = temp, humidityPercent = hum, fetchedAtMs = t)
+        }
+
+    /**
+     * Holt die stündliche Vorhersage der nächsten 24 h.
+     *
+     * @throws IOException bei Netzwerk- oder Parse-Fehlern
+     */
+    suspend fun fetchForecast(latitude: Double, longitude: Double): List<OutdoorReading> =
+        withContext(Dispatchers.IO) {
+            val hourly = JSONObject(get(buildForecastUrl(latitude, longitude))).getJSONObject("hourly")
+            val time = hourly.getJSONArray("time")
+            fun doubles(a: org.json.JSONArray) =
+                (0 until a.length()).map { if (a.isNull(it)) null else a.getDouble(it) }
+            forecastReadings(
+                timesSec = (0 until time.length()).map { time.getLong(it) },
+                temps = doubles(hourly.getJSONArray("temperature_2m")),
+                humidities = doubles(hourly.getJSONArray("relative_humidity_2m")),
+                nowMs = System.currentTimeMillis(),
+            )
+        }
+
     /** Maximale Rückschau des Forecast-Endpunkts (Tage). */
     const val MAX_PAST_DAYS = 92
 

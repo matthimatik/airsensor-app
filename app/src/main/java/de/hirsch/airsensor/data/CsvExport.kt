@@ -53,12 +53,13 @@ class CsvFormat(zone: TimeZone = TimeZone.getDefault()) {
         const val SEP = ";"
 
         /** Byte-Order-Mark, damit Excel UTF-8 (Umlaute) erkennt. */
-        const val BOM = "﻿"
+        const val BOM = "\uFEFF"
 
         fun kindName(kind: MeasurementKind): String = when (kind) {
             MeasurementKind.INDOOR_HISTORY -> "innen_sensor"
             MeasurementKind.INDOOR_LIVE -> "innen_live"
             MeasurementKind.OUTDOOR -> "aussen"
+            MeasurementKind.OUTDOOR_FORECAST -> "aussen_vorhersage"
         }
     }
 }

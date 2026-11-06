@@ -64,6 +64,32 @@ class OpenMeteoUrlTest {
     }
 
     @Test
+    fun forecastUrlRequestsTwoDaysHourly() {
+        Locale.setDefault(Locale.GERMANY)
+        val url = OpenMeteo.buildForecastUrl(48.1374, 11.5755)
+        assertTrue(url, url.contains("latitude=48.13740"))
+        assertTrue(url, url.contains("hourly=temperature_2m,relative_humidity_2m"))
+        assertTrue(url, url.contains("forecast_days=2"))
+    }
+
+    @Test
+    fun forecastReadingsKeepOnlyNext24Hours() {
+        val h = 3_600L
+        val now = 10 * h * 1000 + 1_000 // kurz nach 10:00
+        val times = (0L..40L).map { it * h }
+        val out = OpenMeteo.forecastReadings(
+            timesSec = times,
+            temps = times.map { if (it == 12 * h) null else 5.0 },
+            humidities = times.map { 80.0 },
+            nowMs = now,
+        )
+        // 11:00 … 34:00 = 24 Stunden, davon 12:00 ohne Wert
+        assertEquals(23, out.size)
+        assertEquals(11 * h * 1000, out.first().fetchedAtMs)
+        assertEquals(34 * h * 1000, out.last().fetchedAtMs)
+    }
+
+    @Test
     fun hourlyReadingsDropFutureHoursAndNulls() {
         val h = 3_600L
         val out = OpenMeteo.hourlyReadings(
