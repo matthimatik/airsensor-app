@@ -14,7 +14,10 @@ import de.hirsch.airsensor.data.AirsensorDatabase
 import de.hirsch.airsensor.data.BackfillPlanner
 import de.hirsch.airsensor.data.CsvFormat
 import de.hirsch.airsensor.data.rows
+import de.hirsch.airsensor.data.HatchState
 import de.hirsch.airsensor.data.HistoryPoint
+import de.hirsch.airsensor.data.VanState
+import de.hirsch.airsensor.data.WindowState
 import de.hirsch.airsensor.data.LocationDao
 import de.hirsch.airsensor.data.LocationFix
 import de.hirsch.airsensor.data.LocationTimeline
@@ -56,6 +59,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -107,6 +111,8 @@ data class ChartData(
     val forecast: List<HistoryPoint> = emptyList(),
     /** Bucket-Größe der Abfrage (für die Punktlage und „Ø 10 min“). */
     val bucketMs: Long = 60_000L,
+    /** Ist-Zustände im Ausschnitt inkl. des davor gültigen (#20). */
+    val vanStates: List<VanState> = emptyList(),
 )
 
 data class IndoorState(
@@ -142,6 +148,22 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
 
     private val database = AirsensorDatabaseHolder.get(app)
     private val dao: MeasurementDao = database.measurementDao()
+    private val vanStateDao = database.vanStateDao()
+
+    /** Noch nicht gespeicherte Bedienung: sofort sichtbar, gespeichert nach kurzer Ruhe. */
+    private val vanStateEdit = MutableStateFlow<VanState?>(null)
+
+    /** Aktueller Ist-Zustand im Van (#20), null = noch nie erfasst. */
+    val vanState: StateFlow<VanState?> = combine(vanStateDao.latestFlow(), vanStateEdit) { saved, edit ->
+        edit ?: saved
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    init {
+        // Schieberegler erzeugen viele Zwischenwerte: erst nach 1,5 s Ruhe speichern
+        viewModelScope.launch {
+            vanStateEdit.filterNotNull().debounce(1_500).collect { persistVanState(it) }
+        }
+    }
     private val locationDao: LocationDao = AirsensorDatabaseHolder.get(app).locationDao()
     private val scanner = SensorScanner(app)
     private val historyClient = HistoryClient(app)
@@ -193,7 +215,8 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
                 dao.buckets(CHART_KINDS, q.fromMs, q.toMs, q.bucketMs),
                 dao.buckets(OUTDOOR_KINDS, q.fromMs, q.toMs, q.bucketMs),
                 dao.buckets(FORECAST_KINDS, q.fromMs, q.toMs, q.bucketMs),
-            ) { indoor, outdoor, forecast -> ChartData(indoor, outdoor, forecast, q.bucketMs) }
+                vanStateDao.rangeFlow(q.fromMs, q.toMs),
+            ) { indoor, outdoor, forecast, states -> ChartData(indoor, outdoor, forecast, q.bucketMs, states) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChartData())
 
@@ -318,7 +341,7 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
             while (from <= now) {
                 val to = from + chunk
                 val measured = dao.between(from, to).filter { it.kind != MeasurementKind.OUTDOOR_FORECAST }
-                csv.rows(measured, locationDao.between(from, to)).forEach {
+                csv.rows(measured, locationDao.between(from, to), vanStateDao.between(from, to)).forEach {
                     w.write(it)
                     w.newLine()
                     rows++
@@ -327,6 +350,43 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         file to rows
+    }
+
+    /** Ändert den Ist-Zustand (#20); gespeichert wird nach kurzer Ruhe. */
+    fun updateVanState(transform: (VanState) -> VanState) {
+        val base = vanState.value ?: VanState(timestampMs = 0L)
+        vanStateEdit.value = transform(base)
+    }
+
+    /**
+     * Übernimmt die aktuelle Empfehlung als Ist-Zustand. Läuft der
+     * Dachlüfter, muss die Luke mindestens angeklappt sein.
+     */
+    fun applyRecommendation() {
+        val rec = uiState.value.recommendation ?: return
+        updateVanState { s ->
+            s.copy(
+                heaterKw = rec.heaterKw,
+                fanPercent = rec.ventPercent,
+                hatch = if (rec.ventPercent > 0 && s.hatch == HatchState.CLOSED) HatchState.SLIGHT else s.hatch,
+                sideWindow = if (rec.openWindow) WindowState.OPEN else WindowState.CLOSED,
+            )
+        }
+    }
+
+    /**
+     * Speichert einen Snapshot, wenn er sich vom letzten unterscheidet.
+     * Eine Korrektur innerhalb 1 min ersetzt den letzten Eintrag, damit
+     * kurzes Hin-und-her-Schieben das Protokoll nicht zumüllt.
+     */
+    private suspend fun persistVanState(edit: VanState) {
+        val now = System.currentTimeMillis()
+        val last = vanStateDao.latest()
+        if (last == null || !last.sameSettings(edit)) {
+            if (last != null && now - last.timestampMs < 60_000L) vanStateDao.delete(last.timestampMs)
+            vanStateDao.insert(edit.copy(timestampMs = now))
+        }
+        if (vanStateEdit.value == edit) vanStateEdit.value = null
     }
 
     fun updateVanConfig(config: VanConfig) {
@@ -590,7 +650,7 @@ object AirsensorDatabaseHolder {
                 context.applicationContext,
                 AirsensorDatabase::class.java,
                 "airsensor.db",
-            ).addMigrations(AirsensorDatabase.MIGRATION_1_2)
+            ).addMigrations(AirsensorDatabase.MIGRATION_1_2, AirsensorDatabase.MIGRATION_2_3)
                 .build().also { instance = it }
         }
 }

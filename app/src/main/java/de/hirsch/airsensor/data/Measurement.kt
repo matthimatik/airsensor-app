@@ -51,6 +51,18 @@ class Converters {
 
     @TypeConverter
     fun toKind(value: String): MeasurementKind = MeasurementKind.valueOf(value)
+
+    @TypeConverter
+    fun fromHatch(v: HatchState): String = v.name
+
+    @TypeConverter
+    fun toHatch(v: String): HatchState = HatchState.valueOf(v)
+
+    @TypeConverter
+    fun fromWindow(v: WindowState): String = v.name
+
+    @TypeConverter
+    fun toWindow(v: String): WindowState = WindowState.valueOf(v)
 }
 
 @Dao
@@ -143,11 +155,12 @@ data class HistoryPoint(
     val humidityPercent: Double,
 )
 
-@Database(entities = [Measurement::class, LocationFix::class], version = 2, exportSchema = false)
+@Database(entities = [Measurement::class, LocationFix::class, VanState::class], version = 3, exportSchema = false)
 @TypeConverters(Converters::class)
 abstract class AirsensorDatabase : RoomDatabase() {
     abstract fun measurementDao(): MeasurementDao
     abstract fun locationDao(): LocationDao
+    abstract fun vanStateDao(): VanStateDao
 
     companion object {
         /** v2: Standortverlauf des Vans für die Außenhistorie (Issue #5). */
@@ -156,6 +169,17 @@ abstract class AirsensorDatabase : RoomDatabase() {
                 db.execSQL(
                     "CREATE TABLE IF NOT EXISTS `locations` (`timestampMs` INTEGER NOT NULL, " +
                         "`latitude` REAL NOT NULL, `longitude` REAL NOT NULL, PRIMARY KEY(`timestampMs`))"
+                )
+            }
+        }
+
+        /** v3: Ist-Zustand Heizung/Dachlüfter/Luke/Fenster (Issue #20). */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `van_states` (`timestampMs` INTEGER NOT NULL, " +
+                        "`heaterKw` REAL NOT NULL, `fanPercent` INTEGER NOT NULL, `hatch` TEXT NOT NULL, " +
+                        "`sideWindow` TEXT NOT NULL, PRIMARY KEY(`timestampMs`))"
                 )
             }
         }

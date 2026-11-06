@@ -55,6 +55,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.hirsch.airsensor.AirsensorViewModel
 import de.hirsch.airsensor.HistoryRange
 import de.hirsch.airsensor.data.HistoryPoint
+import de.hirsch.airsensor.data.VanState
+import de.hirsch.airsensor.data.stateAt
 import de.hirsch.airsensor.physics.ClimateAssessment
 import de.hirsch.airsensor.physics.ClimatePoint
 import de.hirsch.airsensor.physics.Interval
@@ -70,6 +72,11 @@ private val Violet = Color(0xFFC4B5FD)
 
 /** Bänder der Bewertung (#8). */
 private val VentilationColor = Color(0xFF34D399)
+
+/** Leisten des Ist-Zustands (#20). */
+private val HeaterColor = Color(0xFFF87171)
+private val FanColor = Color(0xFF60A5FA)
+private val OpeningColor = Color(0xFFE5E7EB)
 private val CondensationColor = Color(0xFFFB923C)
 
 /** Darstellbare Kurven; links °C-Achse, rechts Feuchte-Achsen. */
@@ -149,6 +156,7 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
     var enabled by remember { mutableStateOf(setOf(Series.TEMP, Series.RH)) }
     var showOutdoor by remember { mutableStateOf(true) }
     var showBands by remember { mutableStateOf(true) }
+    var showVanState by remember { mutableStateOf(true) }
     val config by viewModel.vanConfig.collectAsStateWithLifecycle()
     var selectedMs by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(range) { selectedMs = null }
@@ -214,8 +222,9 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
                 else -> "unauffällig"
             }
         } else null
+        val shownVan = if (showVanState && shown != null) chartData.vanStates.stateAt(shown.t) else null
         Readout(
-            shown, shownOutdoor, shownState,
+            shown, shownOutdoor, shownState, shownVan,
             isSelection = selectedMs != null,
             isForecast = inFuture,
             bucketMs = chartData.bucketMs,
@@ -233,6 +242,8 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
         }
 
         InteractiveChart(
+            vanStates = if (showVanState) chartData.vanStates else emptyList(),
+            maxHeaterKw = config.maxHeaterKw,
             assessment = if (showBands) assessment else ClimateAssessment.EMPTY,
             samples = samples,
             times = times,
@@ -309,6 +320,28 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
                 ),
             )
             FilterChip(
+                selected = showVanState,
+                onClick = { showVanState = !showVanState },
+                label = { Text("Ist-Zustand") },
+                leadingIcon = {
+                    Canvas(Modifier.size(width = 16.dp, height = 10.dp)) {
+                        val a = if (showVanState) 1f else 0.35f
+                        val h = size.height / 3 - 1f
+                        listOf(HeaterColor, FanColor, OpeningColor).forEachIndexed { i, c ->
+                            drawRect(
+                                c.copy(alpha = a),
+                                topLeft = Offset(0f, i * (h + 1.5f)),
+                                size = androidx.compose.ui.geometry.Size(size.width, h),
+                            )
+                        }
+                    }
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = Color.White.copy(alpha = 0.12f),
+                    selectedLabelColor = Color.White,
+                ),
+            )
+            FilterChip(
                 selected = showBands,
                 onClick = { showBands = !showBands },
                 label = { Text("Bewertung") },
@@ -377,7 +410,8 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
             Text(
                 "Tippen/Ziehen: ablesen · 2 Finger: zoomen & verschieben · Doppeltipp: zurück" +
                     (if (showOutdoor) " · gestrichelt: außen (Open-Meteo)" else "") +
-                    (if (showForecast) " · gepunktet: Vorhersage" else ""),
+                    (if (showForecast) " · gepunktet: Vorhersage" else "") +
+                    (if (showVanState) " · Leisten oben: Heizung, Lüfter, Luke/Fenster" else ""),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
                 modifier = Modifier.weight(1f),
@@ -397,6 +431,7 @@ private fun Readout(
     sample: Sample?,
     outdoor: Sample?,
     state: String?,
+    van: VanState?,
     isSelection: Boolean,
     isForecast: Boolean,
     bucketMs: Long,
@@ -414,7 +449,7 @@ private fun Readout(
         if (sample == null && outdoor == null) {
             Text("–", style = MaterialTheme.typography.bodyMedium)
         } else {
-            ReadoutValues(sample, outdoor, state, isSelection, isForecast, bucketMs, dateFormat)
+            ReadoutValues(sample, outdoor, state, van, isSelection, isForecast, bucketMs, dateFormat)
         }
     }
 }
@@ -424,6 +459,7 @@ private fun ReadoutValues(
     sample: Sample?,
     outdoor: Sample?,
     state: String?,
+    van: VanState?,
     isSelection: Boolean,
     isForecast: Boolean,
     bucketMs: Long,
@@ -445,6 +481,18 @@ private fun ReadoutValues(
         Spacer(Modifier.height(2.dp))
         if (sample != null) ReadoutRow("innen", sample, alpha = 1f)
         if (outdoor != null) ReadoutRow("außen", outdoor, alpha = 0.7f)
+        if (van != null) {
+            Text(
+                listOf(
+                    if (van.heaterOn) "Heizung %.1f kW".format(van.heaterKw) else "Heizung aus",
+                    "Lüfter ${van.fanPercent} %",
+                    "Luke ${van.hatch.label}",
+                    "Fenster ${van.sideWindow.label}",
+                ).joinToString(" · "),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
+            )
+        }
         if (state != null) {
             Text(
                 state,
@@ -534,6 +582,8 @@ private fun formatDuration(ms: Long): String {
  */
 @Composable
 private fun InteractiveChart(
+    vanStates: List<VanState>,
+    maxHeaterKw: Double,
     assessment: ClimateAssessment,
     samples: List<Sample>,
     times: List<Long>,
@@ -666,6 +716,28 @@ private fun InteractiveChart(
         }
         band(assessment.ventilation, VentilationColor, row = 1)
         band(assessment.condensation, CondensationColor, row = 0)
+
+        // --- Ist-Zustand (#20): drei Leisten oben, Deckkraft = Stärke --------
+        vanStates.forEachIndexed { i, st ->
+            val from = maxOf(st.timestampMs, window.startMs)
+            val to = minOf(vanStates.getOrNull(i + 1)?.timestampMs ?: nowMs, window.endMs)
+            if (to <= from) return@forEachIndexed
+            val x0 = x(from).coerceIn(padX, padX + plotW)
+            val x1 = x(to).coerceIn(padX, padX + plotW)
+            if (x1 - x0 < 0.5f) return@forEachIndexed
+            fun row(r: Int, color: Color, strength: Float) {
+                if (strength <= 0f) return
+                drawRect(
+                    color.copy(alpha = 0.25f + 0.65f * strength.coerceIn(0f, 1f)),
+                    Offset(x0, topPad + r * (strip + 1f)),
+                    androidx.compose.ui.geometry.Size(x1 - x0, strip),
+                )
+            }
+            row(0, HeaterColor, if (st.heaterOn) (st.heaterKw / maxHeaterKw).toFloat() else 0f)
+            row(1, FanColor, st.fanPercent / 100f)
+            val opening = maxOf(st.hatch.ordinal, st.sideWindow.ordinal) / 2f
+            row(2, OpeningColor, opening)
+        }
 
         val margin = window.spanMs / 50
         fun inView(p: Sample) = p.t >= window.startMs - margin && p.t <= window.endMs + margin

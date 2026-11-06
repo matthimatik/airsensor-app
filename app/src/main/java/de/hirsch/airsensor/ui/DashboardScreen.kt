@@ -64,6 +64,7 @@ fun DashboardScreen(
     moldThreshold: Double,
     onRefreshWeather: () -> Unit,
     onBackfill: () -> Unit,
+    vanStateSlot: @Composable () -> Unit = {},
 ) {
     // Uhr: Warnungen (Sensor nicht gesehen, Außenwerte veraltet) laufen live mit
     val now by produceState(System.currentTimeMillis()) {
@@ -116,6 +117,8 @@ fun DashboardScreen(
                 indoorStaleSinceMs = state.indoor?.lastSeenMs?.takeIf { indoorStale },
             )
         }
+
+        vanStateSlot()
 
         mold?.let { MoldCard(it, moldThreshold) }
 

@@ -13,14 +13,22 @@ class CsvExportTest {
     private val t = 1_793_986_860_000L
 
     @Test
-    fun `kopfzeile hat zehn Spalten`() {
-        assertEquals(10, csv.header().split(";").size)
+    fun `kopfzeile hat vierzehn Spalten`() {
+        assertEquals(14, csv.header().split(";").size)
+    }
+
+    @Test
+    fun `zustandszeile`() {
+        val row = csv.row(VanState(t, 1.4, 40, HatchState.SLIGHT, WindowState.CLOSED)).split(";")
+        assertEquals(14, row.size)
+        assertEquals("zustand", row[2])
+        assertEquals(listOf("1,4", "40", "angeklappt", "zu"), row.subList(10, 14))
     }
 
     @Test
     fun `messwert mit Dezimalkomma und Ortszeit`() {
         val row = csv.row(Measurement(t, MeasurementKind.INDOOR_HISTORY, 20.2, 55.0, 100)).split(";")
-        assertEquals(10, row.size)
+        assertEquals(14, row.size)
         assertEquals("06.11.2026 18:41", row[0])
         assertEquals("2026-11-06T17:41:00Z", row[1])
         assertEquals("innen_sensor", row[2])
@@ -43,7 +51,7 @@ class CsvExportTest {
     @Test
     fun `standortzeile`() {
         val row = csv.row(LocationFix(t, 52.52, 13.405)).split(";")
-        assertEquals(10, row.size)
+        assertEquals(14, row.size)
         assertEquals("standort", row[2])
         assertEquals("", row[3])
         assertEquals("52,52000", row[8])
@@ -57,7 +65,8 @@ class CsvExportTest {
             Measurement(t + 120_000, MeasurementKind.INDOOR_LIVE, 20.0, 55.0),
         )
         val f = listOf(LocationFix(t + 60_000, 52.5, 13.4))
-        val kinds = csv.rows(m, f).map { it.split(";")[2] }
-        assertEquals(listOf("aussen", "standort", "innen_live"), kinds)
+        val s = listOf(VanState(t + 90_000, heaterKw = 1.1))
+        val kinds = csv.rows(m, f, s).map { it.split(";")[2] }
+        assertEquals(listOf("aussen", "standort", "zustand", "innen_live"), kinds)
     }
 }

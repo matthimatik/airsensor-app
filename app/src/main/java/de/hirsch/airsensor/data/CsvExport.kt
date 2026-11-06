@@ -20,7 +20,8 @@ class CsvFormat(zone: TimeZone = TimeZone.getDefault()) {
     }
 
     fun header(): String =
-        "zeit;zeit_utc;art;temperatur_c;rel_feuchte_pct;abs_feuchte_g_m3;taupunkt_c;batterie_pct;breite;laenge"
+        "zeit;zeit_utc;art;temperatur_c;rel_feuchte_pct;abs_feuchte_g_m3;taupunkt_c;batterie_pct;breite;laenge;" +
+            "heizung_kw;luefter_pct;dachluke;seitenfenster"
 
     fun row(m: Measurement): String {
         val rh = m.humidityPercent
@@ -33,8 +34,8 @@ class CsvFormat(zone: TimeZone = TimeZone.getDefault()) {
             num(absoluteHumidity(m.tempC, rh), 2),
             if (rh > 0.0) num(dewPoint(m.tempC, rh), 1) else "",
             m.batteryPercent?.toString() ?: "",
-            "",
-            "",
+            "", "",
+            "", "", "", "",
         ).joinToString(SEP)
     }
 
@@ -45,6 +46,19 @@ class CsvFormat(zone: TimeZone = TimeZone.getDefault()) {
         "", "", "", "", "",
         num(fix.latitude, 5),
         num(fix.longitude, 5),
+        "", "", "", "",
+    ).joinToString(SEP)
+
+    /** Ist-Zustand im Van (#20); gilt bis zur nächsten „zustand“-Zeile. */
+    fun row(s: VanState): String = listOf(
+        local.format(Date(s.timestampMs)),
+        utc.format(Date(s.timestampMs)),
+        "zustand",
+        "", "", "", "", "", "", "",
+        num(s.heaterKw, 1),
+        s.fanPercent.toString(),
+        s.hatch.label,
+        s.sideWindow.label,
     ).joinToString(SEP)
 
     private fun num(v: Double, decimals: Int): String = "%.${decimals}f".format(Locale.GERMANY, v)
@@ -65,17 +79,16 @@ class CsvFormat(zone: TimeZone = TimeZone.getDefault()) {
 }
 
 /**
- * Mischt Messwerte und Standorte eines Abschnitts chronologisch
- * (beide Listen aufsteigend sortiert) zu CSV-Zeilen.
+ * Mischt Messwerte, Standorte und Ist-Zustände eines Abschnitts
+ * chronologisch zu CSV-Zeilen (stabil: bei gleicher Zeit Messwerte zuerst).
  */
-fun CsvFormat.rows(measurements: List<Measurement>, fixes: List<LocationFix>): List<String> {
-    val out = ArrayList<String>(measurements.size + fixes.size)
-    var i = 0
-    var j = 0
-    while (i < measurements.size || j < fixes.size) {
-        val takeFix = j < fixes.size &&
-            (i >= measurements.size || fixes[j].timestampMs < measurements[i].timestampMs)
-        if (takeFix) out += row(fixes[j++]) else out += row(measurements[i++])
-    }
-    return out
-}
+fun CsvFormat.rows(
+    measurements: List<Measurement>,
+    fixes: List<LocationFix>,
+    states: List<VanState> = emptyList(),
+): List<String> =
+    (measurements.map { it.timestampMs to row(it) } +
+        fixes.map { it.timestampMs to row(it) } +
+        states.map { it.timestampMs to row(it) })
+        .sortedBy { it.first }
+        .map { it.second }

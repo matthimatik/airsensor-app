@@ -41,6 +41,7 @@ import de.hirsch.airsensor.ui.AirsensorTheme
 import de.hirsch.airsensor.ui.DashboardScreen
 import de.hirsch.airsensor.ui.HistoryScreen
 import de.hirsch.airsensor.ui.SettingsScreen
+import de.hirsch.airsensor.ui.VanStateCard
 import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -164,6 +165,18 @@ fun AirsensorApp(viewModel: AirsensorViewModel = viewModel()) {
                     moldThreshold = viewModel.vanConfig.collectAsStateWithLifecycle().value.moldRhThreshold,
                     onRefreshWeather = viewModel::refreshWeather,
                     onBackfill = viewModel::backfillHistory,
+                    vanStateSlot = {
+                        val vanState by viewModel.vanState.collectAsStateWithLifecycle()
+                        val cfg by viewModel.vanConfig.collectAsStateWithLifecycle()
+                        VanStateCard(
+                            state = vanState,
+                            minKw = cfg.minHeaterKw,
+                            maxKw = cfg.maxHeaterKw,
+                            canApplyRecommendation = state.recommendation != null,
+                            onChange = viewModel::updateVanState,
+                            onApplyRecommendation = viewModel::applyRecommendation,
+                        )
+                    },
                 )
                 1 -> HistoryScreen(viewModel)
                 2 -> {
