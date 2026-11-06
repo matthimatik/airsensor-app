@@ -53,7 +53,10 @@ android {
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2024.01.00")
+    // 2024.01.00 kaputt: animation-core 1.6.0 änderte KeyframesSpecConfig.at() auf
+    // KeyframeBaseEntity, material3 1.1.2 erwartet KeyframeEntity -> NoSuchMethodError
+    // im CircularProgressIndicator (Google-Issue 322214617). 2024.02.00 fixt das.
+    val composeBom = platform("androidx.compose:compose-bom:2024.02.00")
     implementation(composeBom)
     androidTestImplementation(composeBom)
 
