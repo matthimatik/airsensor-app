@@ -189,7 +189,9 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
                     .toInt()
 
                 messageFlow.value = "Lade Historie ($count Einträge) …"
-                val (requestTime, records) = historyClient.fetch(device, count)
+                val result = historyClient.fetch(device, count)
+                val requestTime = result.requestTimeMs
+                val records = result.records
                 val base = requestTime / 60_000 * 60_000
                 val cutoff = now - TimeUnit.DAYS.toMillis(HISTORY_CUTOFF_DAYS)
                 val items = records.mapIndexed { index, (tempC, humidity) ->
@@ -202,7 +204,11 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
                 }.filter { it.timestampMs >= cutoff && it.timestampMs <= now }
                 dao.upsertAll(items)
                 dao.deleteOlderThan(MeasurementKind.INDOOR_HISTORY, cutoff)
-                messageFlow.value = "${items.size} Historie-Einträge übernommen"
+                messageFlow.value = if (result.complete) {
+                    "${items.size} Historie-Einträge übernommen"
+                } else {
+                    "${items.size} Historie-Einträge (Stream brach ab – Teilstand)"
+                }
             } catch (e: Exception) {
                 messageFlow.value = "Historie fehlgeschlagen: ${e.message}"
             } finally {

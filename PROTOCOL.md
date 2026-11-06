@@ -13,6 +13,10 @@ Quellen:
 - **Unser Gerät: `TP357S (0B85)`, MAC `DC:90:05:CD:0B:85`** → S-Variante,
   also GATT-Historie = 0xa5-Handshake + 0xcccc-Rahmen (Abschnitt 3b).
 - Abschnitt 1 (Advertising) ist an echten Paketen verifiziert.
+- Abschnitt 3b am **echten GATT-Transfer** verifiziert (2026-11-06):
+  Sync, die 3 Kommandos, Header, Längenangabe und Framing stimmen –
+  60/120/240 Einträge komplett dekodiert. Ergebnisse und Windows-Befund:
+  Abschnitt 4b.
 
 ## 1. Live-Werte per Advertising (passiv, kein Pairing) — VERIFIZIERT
 
@@ -104,7 +108,10 @@ cc cc 01 [N2 N1 N0] 00 [RRR][RRR]... [CS] 66 66
 - `N2 N1 N0` = 3 Byte LE = `(records * 3) + 1`
 - Eintrag: int16 LE ÷10 °C + uint8 Feuchte
 - Reihenfolge: **neuester zuerst**, Intervall 1 Minute
-- CS = `sum(innerer Bytes bis vor CS) & 0xFF`
+- CS = unbekannte Prüfsumme; ihre Formel ist nie bestätigt worden, auch
+  `pytp357s` prüft sie nicht (`decode_history_response` ignoriert sie).
+  Die App prüft deshalb stattdessen Rahmen, Längenangabe und
+  Wertplausibilität (−40…85 °C, 0…100 %)
 - Chunks zwischen `cc cc` und `66 66` einfach konkatenieren;
   `0xc2`-Pakete (7 Bytes) können dazwischen eingeschoben werden
 
@@ -122,10 +129,39 @@ c2 06 01 30 22 0b 01   ->  T=26.2 °C  rH=48 %  Batt=100 %  (mfrKey=0x06c2)
 Die "Company-ID" ändert sich mit der Temperatur (Byte 1 = Temp-Low-Byte),
 was beweist, dass der ganze Frame ab Byte 0 Payload ist.
 
+## 4b. GATT-Transfertest (2026-11-06, Windows/Bleak)
+
+Durchgeführt mit `tools/ble/gatt_stage.py` und `gatt_bisect.py`
+(eine Verbindung, Stufen aufsteigend, Chunk-Timing mitprotokolliert):
+
+| angefordert | Ergebnis |
+|---|---|
+| 60, 120, 240 Einträge | komplett (190/370/730 B, 2–5 Chunks, Lücken 26–105 ms) |
+| 480 | nach 3 Chunks (457 B) Stille, Link tot |
+| 1440 | nach ~2 KB Stille, Link tot |
+| 28800 | nach ~38 Chunks Stille, Link tot |
+
+- Header und Framing stimmen: deklarierte Länge = Einträge × 3 + 1,
+  erste Werte plausibel (z. B. 18,3 °C / 58 %), Reihenfolge neueste zuerst.
+- Das Abbrechen ist **nicht** rein größenabhängig (730 B gingen,
+  457 B nicht). Nach der Stille meldet sich der Sensor nicht mehr, und die
+  Windows-ATT-Ebene hängt dann bis zum Bluetooth-Neustart – Verdacht:
+  Funkverbindung/Stack unter Dauerlast, nicht Firmware-Limit.
+- `pytp357s` fährt volle Transfers auf Linux/BlueZ durch und kennt in
+  seinen Troubleshooting-Notizen dasselbe Symptom (nach abgebrochenen
+  Transfers hängt der Stack; `systemctl restart bluetooth` hilft).
+- Ob große Transfers am Android-Gerät durchlaufen, ist am Handy zu
+  prüfen. Die App ist deshalb defensiv gebaut:
+  - **Salvage:** bei abgebrochenem Stream werden die vollständig
+    angekommenen Einträge (neueste zuerst) trotzdem übernommen
+  - **Retry:** kommen gar keine Daten, zweiter Anlauf mit 1440 Einträgen
+  - **kein CS-Check** auf der Antwort (Formel unbekannt, s. Abschnitt 3b)
+
 ## 5. Offen / zu verifizieren am echten Gerät
 
 - Byte 5–6 (`0b 01`) der Advertising-Daten: Funktion unbekannt
-- Historie tatsächlich vorhanden? (Sensor ggf. nach Batteriewechsel leer)
-- GATT-Test: Verbindung, 0xa5-Handshake und 0xcccc-Download once gegen
-  das Gerät fahren, bevor die App-Implementierung darauf aufbaut
+- Historie nach Batteriewechsel evtl. leer (laut pasky löscht ein
+  Batteriewechsel den Puffer)
+- Am Android-Gerät: läuft der vollständige 28800-Download, und wie
+  verhält sich die Verbindung nach einem abgebrochenen Transfer?
 - Batterie-Formel der GATT-Benachrichtigung `0xc2 ... XX` (Byte 6) unbekannt

@@ -1,6 +1,11 @@
 # HANDOFF – Airsensor-App (Campervan-Klima)
 
-Stand: 2026-11-06. Bisher gibt es **keinen Code**. Der Ordner enthält nur diese Datei und ist kein Git-Repo.
+Stand: 2026-11-06, **v0.1 fertig**: Kotlin/Compose/Room-Projekt baut grün
+(`testDebugUnitTest` + `assembleDebug`, 37 Unit-Tests), APK liegt unter
+`app/build/outputs/apk/debug/app-debug.apk`. Git-Repo mit den
+Explorationsskripten in `tools/ble/`. Protokollstand in `PROTOCOL.md`.
+**Nächster Schritt: App aufs Handy und Feedback des Users** (siehe
+„Nächste Schritte").
 
 ## Ziel
 Eine eigene Android-App für das Bluetooth-Thermo-Hygrometer im Campervan:
@@ -18,7 +23,11 @@ Eine eigene Android-App für das Bluetooth-Thermo-Hygrometer im Campervan:
 ## Entscheidungen des Users
 - **Messwerte nur bei offener App** sammeln: kein Foreground-Service, kein WorkManager. Lücken sollen möglichst über den internen Speicher des Sensors gefüllt werden (GATT-Historie, falls das machbar ist).
 - **Empfehlungen nur in der App anzeigen**, keine Push-Benachrichtigungen. Gedacht ist etwas wie „Heizung 1,4 kW, Dachlüfter 30 %, Fenster zu“, jeweils mit Begründung über absolute Feuchte und Taupunkt.
-- **Der Sensor ist in BLE-Reichweite des PCs.** Ein Testscan war geplant, aber der User hat ihn abgelehnt und dann abgebrochen. Vor einem erneuten Scan also erst fragen.
+- **Der Sensor ist in BLE-Reichweite des PCs.** Scans und GATT-Tests am
+  PC wurden vom User freigegeben und durchgeführt (Ergebnisse in
+  `PROTOCOL.md` Abschnitt 4b). Vor weiteren BLE-Tests am PC erst fragen –
+  die Windows-Seite ist als erledigt abgeschlossen, entscheidend ist das
+  Verhalten am Android-Gerät.
 
 ## Umgebung (Windows 11)
 - **Android Studio** liegt unter `C:\Program Files\Android\Android Studio`. Es ist ein alter Build (223.x, ca. Flamingo), der neue AGP-Versionen nicht öffnen kann. Dem User ein Update empfehlen.
@@ -28,7 +37,7 @@ Eine eigene Android-App für das Bluetooth-Thermo-Hygrometer im Campervan:
 - **adb:** Aktuell ist kein Gerät verbunden.
 - **Python:** 3.8 bis 3.12 sind installiert (`py -3.12`). Im Scratchpad der letzten Session liegen ein venv mit `bleak` und ein Scan-Skript (`scan.py`). Beides ist temporär und eventuell schon gelöscht.
 
-## BLE-Protokoll (aus Quellcode recherchiert, nicht am echten Gerät getestet)
+## BLE-Protokoll (Quellen + am PC verifiziert, siehe PROTOCOL.md)
 Quellen:
 - [thermopro-ble parser.py](https://github.com/Bluetooth-Devices/thermopro-ble/blob/main/src/thermopro_ble/parser.py)
 - [pasky/tp357](https://github.com/pasky/tp357)
@@ -86,16 +95,37 @@ Quellen:
 - Das Intervall der GATT-Live-Notifies
 - Die Bedeutung von Byte 0 und vom letzten Byte
 
-## Nächste Schritte
-1. Mit OK des Users einen echten Scan am PC machen. Ziel: Modell (TP357/TP357S) und Advertising-Format bestätigen.
-2. `git init` und ein Android-Projekt anlegen: Kotlin, Compose, Room, compileSdk 34 (oder 35 nachladen), minSdk ≥ 26.
-3. Die BLE-Berechtigungen umsetzen: `BLUETOOTH_SCAN` und `BLUETOOTH_CONNECT`, dazu Location für GPS.
-4. Die Physik implementieren und mit Unit-Tests absichern:
-   - Magnus-Formel für den Taupunkt
-   - Absolute Feuchte: AF = 216,7 · (rF/100 · 6,112 · e^(17,62·T/(243,12+T))) / (273,15+T)
-5. Die Empfehlungslogik bauen:
-   - Lüften lohnt sich, wenn die absolute Feuchte draußen klar unter der absoluten Feuchte drinnen liegt.
-   - Wenn der Innen-Taupunkt nahe an die Oberflächentemperatur kommt (≈ Außentemperatur an Fenster und Blech), droht Kondensat. Dann heizen und lüften kombinieren.
-   - Die Heizleistung (1,1–2,0 kW) und die Lüfterstufe aus der Differenz zum Komfortbereich ableiten.
-6. UI bauen: Dashboard (innen/außen/Empfehlung) und Verlaufsgraphen. Für die Graphen z. B. die Bibliothek Vico.
-7. Den Debug-Build mit der JBR als `JAVA_HOME` testen.
+## Nächste Schritte (v0.1 → Handy-Test → Feedback)
+
+Alles bis hierher ist erledigt (Scan/Protokoll verifiziert, Projekt,
+Rechte, Physik, Empfehlung, UI, Build grün). Offen:
+
+1. **App installieren:** Handy per USB, dann
+   `adb install -r app\build\outputs\apk\debug\app-debug.apk`
+   (oder APK-Datei aufs Gerät kopieren und „Unbekannte Apps zulassen").
+   Aktuell ist laut `adb devices` kein Gerät verbunden.
+2. **Permissions** akzeptieren: Standort (GPS für die Wetter-API),
+   „Geräte in der Nähe finden" (BLE-Scan), ggf. genauere Standortangabe.
+3. **Dashboard prüfen:** Innen-/Außenwerte, absolute Feuchte, Taupunkt,
+   Heiz-/Lüftungsempfehlung mit Begründung.
+4. **Historie nachladen** (Button im Verlauf) – das ist der große
+   Unbekannte. Feedback braucht es zu:
+   - Meldung: „N Historie-Einträge übernommen" oder
+     „(Stream brach ab – Teilstand)"? Letzteres wäre das Salvage-Szenario.
+   - Kommt der volle Download durch, oder bricht er wie auf Windows ab?
+     Androids BLE-Stack (eigene MTU-Wahl, andere Verbindungsparameter)
+     kann anders reagieren als Windows.
+   - Hängt danach die ATT-Ebene (gleiches Symptom wie am PC)?
+     Falls ja: Bluetooth aus/ein, dann erneut testen.
+5. **Danach sammeln:** UI-Verbesserungen, Schwellwerte der Empfehlung,
+   Zeitraster der Graphen, Verhalten bei leerem/fehlendem Sensor.
+
+Bekannte Einschränkungen von v0.1 (bewusst so):
+- Kein automatischer Lückenschluss im Hintergrund (User-Entscheid:
+  Messung nur bei offener App; Historie wird beim Öffnen per Button
+  nachgeladen).
+- Die Response-Prüfsumme wird nicht geprüft (Formel unbekannt, s.
+  `PROTOCOL.md` Abschnitt 3b) – Maßstab sind Rahmen, Länge und
+  Wertplausibilität.
+- Auf Windows brachen große Transfers ab; die App rettet Teil-Erträge
+  und macht bei leerer Antwort einen zweiten Anlauf mit 1440 Einträgen.

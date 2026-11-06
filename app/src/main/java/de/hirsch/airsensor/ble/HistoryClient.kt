@@ -6,24 +6,35 @@ import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
-import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothStatusCodes
 import android.content.Context
 import android.os.Build
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.util.Calendar
 import java.util.UUID
-import kotlin.coroutines.resume
+
+/** Fehler beim Historie-Download (Rahmen, Länge, Timeout, GATT). */
+internal class HistoryException(message: String) : Exception(message)
 
 /**
  * Lädt die Historie vom TP357S (0xa5-Datetime-Sync + 0xcccc-Rahmen).
  *
- * Protokoll: giovannipizzi/pytp357s (PROTOCOL.md), verifiziert gegen
- * pasky/tp357. **Noch nicht am Gerät getestet** – PC-Test siehe
- * `tools/ble/gatt_test.py`.
+ * Protokoll: giovannipizzi/pytp357s (PROTOCOL.md), verifiziert gegen echte
+ * PC-Transfers (60/120/240 Einträge komplett dekodiert). Am Android-Gerät
+ * noch nicht getestet (v0.1).
+ *
+ * Robustheit gegenüber abbrechenden Datenströmen:
+ * - Kommen die Daten nicht vollständig an, werden die vollständig
+ *   angekommenen Datensätze (neueste zuerst) trotzdem ausgewertet (Salvage).
+ * - Kommen gar keine Daten, gibt es einen zweiten Anlauf mit kleinerer
+ *   Eintragszahl (SMALL_RETRY_COUNT).
+ * - Die Response-Prüfsumme wird bewusst nicht geprüft: ihre Formel ist
+ *   unbekannt, auch die Referenz pytp357s prüft sie nicht. Maßstab sind
+ *   Rahmen, Längenangabe und Plausibilität der Werte.
  *
  * Spezifikation:
  * - Write-Char:  ...0a0b0c0d2b11, Notify-Char: ...0a0b0c0d2b10
@@ -36,6 +47,13 @@ class HistoryClient(private val context: Context) {
 
     data class HistoryRecord(val timestampMs: Long, val tempC: Double, val humidityPercent: Int)
 
+    /** Ergebnis eines Historie-Downloads, Datensätze neueste zuerst. */
+    data class FetchResult(
+        val requestTimeMs: Long,
+        val records: List<Pair<Double, Int>>,
+        val complete: Boolean,
+    )
+
     companion object {
         val UUID_SERVICE: UUID = UUID.fromString("00010203-0405-0607-0809-0a0b0c0d1910")
         val UUID_WRITE: UUID = UUID.fromString("00010203-0405-0607-0809-0a0b0c0d2b11")
@@ -43,6 +61,81 @@ class HistoryClient(private val context: Context) {
         val UUID_CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
         const val MAX_RECORDS = 28800 // Firmware-Grenze: 20 Tage à 1 Minute
+
+        /** Zweiter Anlauf, wenn gar keine Daten kamen (größere Ströme brechen ab). */
+        private const val SMALL_RETRY_COUNT = 1440
+
+        /** Ohne neue Notification gilt der Strom als verloren. */
+        private const val STALL_IDLE_MS = 15_000L
+
+        private const val WRITE_ACK_TIMEOUT_MS = 1_000L
+        private const val CCCD_ACK_TIMEOUT_MS = 5_000L
+
+        /**
+         * Dekodiert einen Antwort-Rahmen des Sensors.
+         *
+         * @param buf roher, konkatenierter Notify-Strom (ab `cc cc`)
+         * @param allowPartial liefert bei abgebrochenem Stream die
+         *   vollständig angekommenen Datensätze statt eines Fehlers
+         * @return Datensätze neueste zuerst als Paare aus Temperatur in °C und
+         *   Feuchte in Prozent
+         * @throws HistoryException bei defektem Rahmen, unplausiblen Werten
+         *   oder wenn nichts Verwertbares ankommen ist
+         */
+        internal fun decodeHistory(
+            buf: ByteArray,
+            allowPartial: Boolean = false,
+        ): List<Pair<Double, Int>> {
+            if (buf.size < 7 || buf[0] != 0xCC.toByte() || buf[1] != 0xCC.toByte() ||
+                buf[2] != 0x01.toByte()
+            ) {
+                throw HistoryException("Unerwarteter Rahmen: ${buf.take(8).toByteArray().toHex()}")
+            }
+            val declared = (buf[3].toInt() and 0xFF) or
+                ((buf[4].toInt() and 0xFF) shl 8) or
+                ((buf[5].toInt() and 0xFF) shl 16)
+            if (declared <= 0 || declared % 3 != 1) {
+                throw HistoryException("Unsinnige Laengenangabe: $declared")
+            }
+
+            val payload = if (hasTerminator(buf)) {
+                // Rahmen vollständig: harte Laengenpruefung
+                val recordBytes = buf.size - 10 // Header (7) + CS (1) + 66 66
+                if (recordBytes % 3 != 0 || declared != recordBytes + 1) {
+                    throw HistoryException(
+                        "Laengenbruch: deklariert $declared, erhalten ${recordBytes + 1}"
+                    )
+                }
+                buf.copyOfRange(7, 7 + recordBytes)
+            } else {
+                if (!allowPartial) throw HistoryException("Rahmen endet nicht mit 66 66")
+                // Abgebrochener Stream: nur vollstaendige 3-Byte-Tupel
+                // uebernehmen; Trailer (CS, 66 66) ist dann ggf. unvollstaendig.
+                val recordBytes = (buf.size - 7) / 3 * 3
+                if (recordBytes == 0) {
+                    throw HistoryException("Abgebrochener Stream ohne verwertbare Eintraege")
+                }
+                buf.copyOfRange(7, 7 + recordBytes)
+            }
+
+            val records = (0 until payload.size / 3).map { i ->
+                val off = i * 3
+                val raw = (payload[off].toInt() and 0xFF) or
+                    ((payload[off + 1].toInt() and 0xFF) shl 8)
+                Pair(raw.toShort().toInt() / 10.0, payload[off + 2].toInt() and 0xFF)
+            }.filter { (tempC, humidity) -> tempC in -40.0..85.0 && humidity in 0..100 }
+            if (records.isEmpty()) {
+                throw HistoryException("Keine plausiblen Werte im Rahmen")
+            }
+            return records
+        }
+
+        private fun hasTerminator(buf: ByteArray): Boolean =
+            buf.size >= 10 &&
+                buf[buf.size - 2] == 0x66.toByte() &&
+                buf[buf.size - 1] == 0x66.toByte()
+
+        private fun ByteArray.toHex(): String = joinToString(" ") { "%02x".format(it) }
     }
 
     private val appContext = context.applicationContext
@@ -51,40 +144,68 @@ class HistoryClient(private val context: Context) {
      * Zieht die Historie vom Gerät.
      *
      * @param count angefragte Einträge (1-Minuten-Auflösung, neueste zuerst)
-     * @param timeoutSeconds Gesamt-Timeout
-     * @return Einträge neueste zuerst, ohne Zeitstempel (der Anfragezeitpunkt
-     * legt das jüngste Datum fest)
+     * @param timeoutSeconds Timeout pro Anlauf
+     * @return Ergebnis mit Anfragezeitpunkt (Maßstab für Zeitstempel),
+     *   Datensätzen neueste zuerst und Kennzeichnung, ob der Rahmen
+     *   vollständig war
+     * @throws HistoryException wenn nach allen Anläufen keine Daten da sind
      */
     @SuppressLint("MissingPermission")
     suspend fun fetch(
         device: BluetoothDevice,
         count: Int = MAX_RECORDS,
         timeoutSeconds: Long = 90,
-    ): Pair<Long, List<Pair<Double, Int>>> = withTimeoutOrNull(timeoutSeconds * 1000) {
-        connectAndFetch(device, count.coerceIn(1, MAX_RECORDS))
-    } ?: throw HistoryException("Historie-Download nach ${timeoutSeconds}s nicht fertig")
+    ): FetchResult {
+        val wanted = count.coerceIn(1, MAX_RECORDS)
+        // Versuch 1: gewuenschte Anzahl (Teil-Ertraege werden uebernommen),
+        // Versuch 2 nur falls gar keine Daten kamen: kleinerer Anlauf.
+        val attempts = if (wanted > SMALL_RETRY_COUNT) {
+            listOf(wanted, SMALL_RETRY_COUNT)
+        } else {
+            listOf(wanted)
+        }
+        var lastFailure: Exception? = null
+        for (attempt in attempts) {
+            try {
+                val result = withTimeoutOrNull(timeoutSeconds * 1000) {
+                    connectAndFetch(device, attempt)
+                } ?: throw HistoryException("Historie nach ${timeoutSeconds}s nicht fertig")
+                if (result.records.isNotEmpty()) return result
+                lastFailure = HistoryException("Leere Antwort des Sensors")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastFailure = e
+            }
+        }
+        throw lastFailure ?: HistoryException("Historie-Download fehlgeschlagen")
+    }
 
     @SuppressLint("MissingPermission")
     private suspend fun connectAndFetch(
         device: BluetoothDevice,
         count: Int,
-    ): Pair<Long, List<Pair<Double, Int>>> {
+    ): FetchResult {
         stream.reset()
-        servicesDiscovered = CompletableDeferred()
         connected = CompletableDeferred()
+        servicesDiscovered = CompletableDeferred()
 
         val gatt = device.connectGatt(
             appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE
         )
         try {
             connected.await()
-            gatt.discoverServices()
+            if (!gatt.discoverServices()) {
+                throw HistoryException("Service-Discovery nicht angenommen")
+            }
             servicesDiscovered.await()
 
             val writeChar = characteristic(gatt, UUID_WRITE)
             val notifyChar = characteristic(gatt, UUID_NOTIFY)
 
-            gatt.setCharacteristicNotification(notifyChar, true)
+            if (!gatt.setCharacteristicNotification(notifyChar, true)) {
+                throw HistoryException("Notifications nicht aktivierbar")
+            }
             notifyChar.getDescriptor(UUID_CCCD)?.let {
                 writeDescriptor(gatt, it, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
             }
@@ -100,9 +221,10 @@ class HistoryClient(private val context: Context) {
                 kotlinx.coroutines.delay(200)
             }
 
-            // 3) Stream einsammeln bis 66 66
-            val buf = stream.awaitCompletion()
-            return requestTime to decodeHistory(buf)
+            // 3) Stream einsammeln bis 66 66; bei Stille oder Link-Abbruch
+            //    den Teilstand liefern (Salvage), statt alles zu verlieren.
+            val buf = stream.awaitCompletion(STALL_IDLE_MS)
+            return FetchResult(requestTime, decodeHistory(buf, allowPartial = true), hasTerminator(buf))
         } finally {
             gatt.disconnect()
             gatt.close()
@@ -156,104 +278,109 @@ class HistoryClient(private val context: Context) {
     private fun hex(s: String): ByteArray =
         ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 
-    /**
-     * Dekodiert den vollständigen Rahmen. Wirft [HistoryException] bei
-     * defekter Länge/Prüfsumme – lieber abbrechen als kaputte Historie
-     * speichern.
-     */
-    internal fun decodeHistory(buf: ByteArray): List<Pair<Double, Int>> {
-        if (buf.size < 10 || buf[0] != 0xCC.toByte() || buf[1] != 0xCC.toByte() ||
-            buf[2] != 0x01.toByte()
-        ) {
-            throw HistoryException("Unerwarteter Rahmen: ${buf.take(6).toByteArray().toHex()}")
-        }
-        if (buf[buf.size - 2] != 0x66.toByte() || buf[buf.size - 1] != 0x66.toByte()) {
-            throw HistoryException("Rahmen endet nicht mit 66 66")
-        }
-        val inner = buf.copyOfRange(2, buf.size - 2)
-        val declared = (inner[1].toInt() and 0xFF) or
-            ((inner[2].toInt() and 0xFF) shl 8) or
-            ((inner[3].toInt() and 0xFF) shl 16)
-        val pairs = inner.copyOfRange(5, inner.size - 1)
-        if (pairs.size % 3 != 0 || declared != pairs.size + 1) {
-            throw HistoryException(
-                "Laengenbruch: deklariert $declared, erhalten ${pairs.size + 1}"
-            )
-        }
-        val sum = inner.fold(0) { acc, b -> acc + (b.toInt() and 0xFF) } and 0xFF
-        if (sum != (inner[inner.size - 1].toInt() and 0xFF)) {
-            throw HistoryException("Pruefsumme stimmt nicht")
-        }
-        return (0 until pairs.size / 3).map { i ->
-            val off = i * 3
-            val raw = (pairs[off].toInt() and 0xFF) or (pairs[off + 1].toInt() shl 8)
-            Pair(raw.toShort().toInt() / 10.0, pairs[off + 2].toInt() and 0xFF)
-        }
-    }
-
-    private fun ByteArray.toHex(): String = joinToString(" ") { "%02x".format(it) }
-
     // ------------------------------------------------------------------- GATT
 
-    private class HistoryException(message: String) : Exception(message)
-
-    /** Sammelt Notify-Pakete, ignoriert 0xc2-Liveteles und wartet auf 66 66. */
+    /**
+     * Sammelt Notify-Pakete bis `66 66`, überspringt 0xc2-Liveteles und
+     * ignoriert die Sync-Quittierung. Bei Stille oder Link-Abbruch liefert
+     * [awaitCompletion] den bisherigen Teilstand (Salvage).
+     */
     private class NotificationStream {
         private val buf = ByteArrayOutputStream()
         private var started = false
         private var done = false
-        private var waiter: kotlinx.coroutines.CompletableDeferred<ByteArray>? = null
+        private var lastByte = 0.toByte()
+        private var secondLastByte = 0.toByte()
+
+        @Volatile
+        private var lastRxAt = 0L
+        private var wakeups: Channel<Unit>? = null
 
         fun reset() {
             buf.reset()
             started = false
             done = false
-            waiter = kotlinx.coroutines.CompletableDeferred()
+            lastByte = 0
+            secondLastByte = 0
+            lastRxAt = System.currentTimeMillis()
+            wakeups = Channel(Channel.UNLIMITED)
         }
 
         fun onNotification(data: ByteArray) {
-            if (done) return
-            when {
-                data.size >= 2 && data[0] == 0xCC.toByte() && data[1] == 0xCC.toByte() -> {
+            val ch = wakeups ?: return
+            lastRxAt = System.currentTimeMillis()
+            val append = when {
+                data.size >= 2 && data[0] == 0xCC.toByte() &&
+                    data[1] == 0xCC.toByte() -> {
                     buf.reset()
                     started = true
-                    buf.write(data)
+                    true
                 }
-                started -> {
-                    if (data.isNotEmpty() && data[0] == 0xC2.toByte()) return
-                    buf.write(data)
-                }
-                else -> return // Live-Geplapper vor dem Stream
+                started -> data.isEmpty() || data[0] != 0xC2.toByte()
+                else -> false // Sync-Quittierung / Live vor dem Stream
             }
-            if (buf.size() >= 4 &&
-                buf.toByteArray()[buf.size() - 2] == 0x66.toByte() &&
-                buf.toByteArray()[buf.size() - 1] == 0x66.toByte()
-            ) {
+            if (!append) return
+            buf.write(data)
+            when (data.size) {
+                0 -> Unit
+                1 -> {
+                    secondLastByte = lastByte
+                    lastByte = data[0]
+                }
+                else -> {
+                    secondLastByte = data[data.size - 2]
+                    lastByte = data[data.size - 1]
+                }
+            }
+            if (buf.size() >= 4 && secondLastByte == 0x66.toByte() && lastByte == 0x66.toByte()) {
                 done = true
-                waiter?.complete(buf.toByteArray())
             }
+            ch.trySend(Unit)
         }
 
-        suspend fun awaitCompletion(): ByteArray {
-            val w = waiter ?: throw HistoryException("Stream nicht initialisiert")
-            return w.await()
+        /** Verbindungsabbruch: Teilstand sofort freigeben statt auf Stille warten. */
+        fun onDisconnect() {
+            wakeups?.close()
+        }
+
+        suspend fun awaitCompletion(idleMs: Long): ByteArray {
+            val ch = wakeups ?: throw HistoryException("Stream nicht initialisiert")
+            while (!done) {
+                val remaining = idleMs - (System.currentTimeMillis() - lastRxAt)
+                if (remaining <= 0) break // Stille -> Teilstand liefern
+                val woke = withTimeoutOrNull(remaining) { ch.receiveCatching().getOrNull() }
+                if (woke == null) break // Timeout oder Link weg
+            }
+            return buf.toByteArray()
         }
     }
 
     private val stream = NotificationStream()
     private var connected = CompletableDeferred<Unit>()
     private var servicesDiscovered = CompletableDeferred<Unit>()
+    private var writeAck = CompletableDeferred<Unit>()
+    private var descriptorAck = CompletableDeferred<Unit>()
 
     // Einziges Callback-Objekt: Android liefert alle Events an das in
     // connectGatt() registrierte Objekt.
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-            if (newState == BluetoothGatt.STATE_CONNECTED) {
-                connected.complete(Unit)
-            } else if (newState == BluetoothGatt.STATE_DISCONNECTED && !connected.isCompleted) {
-                connected.completeExceptionally(
-                    HistoryException("Verbindung abgebrochen (status $status)")
-                )
+            when (newState) {
+                BluetoothGatt.STATE_CONNECTED -> connected.complete(Unit)
+                BluetoothGatt.STATE_DISCONNECTED -> {
+                    // Teilstand freigeben, damit nicht bis Stille-Timeout gewartet wird
+                    stream.onDisconnect()
+                    if (!connected.isCompleted) {
+                        connected.completeExceptionally(
+                            HistoryException("Verbindung abgebrochen (status $status)")
+                        )
+                    }
+                    if (!servicesDiscovered.isCompleted) {
+                        servicesDiscovered.completeExceptionally(
+                            HistoryException("Verbindung vor Service-Discovery verloren")
+                        )
+                    }
+                }
             }
         }
 
@@ -264,6 +391,24 @@ class HistoryClient(private val context: Context) {
                 servicesDiscovered.completeExceptionally(
                     HistoryException("Service-Discovery fehlgeschlagen: $status")
                 )
+            }
+        }
+
+        override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            if (descriptor.uuid != UUID_CCCD) return
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                descriptorAck.complete(Unit)
+            } else {
+                descriptorAck.completeExceptionally(HistoryException("CCCD-Write: $status"))
+            }
+        }
+
+        override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+            if (characteristic.uuid != UUID_WRITE) return
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                writeAck.complete(Unit)
+            } else {
+                writeAck.completeExceptionally(HistoryException("Write: $status"))
             }
         }
 
@@ -293,32 +438,39 @@ class HistoryClient(private val context: Context) {
         gatt.getService(UUID_SERVICE)?.getCharacteristic(uuid)
             ?: throw HistoryException("Charakteristikum $uuid nicht gefunden")
 
+    @SuppressLint("MissingPermission")
     private suspend fun writeDescriptor(
         gatt: BluetoothGatt,
         descriptor: BluetoothGattDescriptor,
         value: ByteArray,
-    ): Unit = suspendCancellableCoroutine { cont ->
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            gatt.writeDescriptor(descriptor, value)
+    ) {
+        val ack = CompletableDeferred<Unit>()
+        descriptorAck = ack
+        val accepted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            gatt.writeDescriptor(descriptor, value) == BluetoothStatusCodes.SUCCESS
         } else {
             @Suppress("DEPRECATION")
             descriptor.value = value
             @Suppress("DEPRECATION")
             gatt.writeDescriptor(descriptor)
         }
-        // Prüfung des Ergebnisses wird bewusst vereinfacht (App-kontext)
-        cont.resume(Unit)
+        if (!accepted) throw HistoryException("CCCD-Write nicht angenommen")
+        withTimeoutOrNull(CCCD_ACK_TIMEOUT_MS) { ack.await() }
+            ?: throw HistoryException("CCCD-Write nicht quittiert")
     }
 
+    @SuppressLint("MissingPermission")
     private suspend fun writeChar(
         gatt: BluetoothGatt,
         characteristic: BluetoothGattCharacteristic,
         value: ByteArray,
-    ): Unit = suspendCancellableCoroutine { cont ->
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    ) {
+        val ack = CompletableDeferred<Unit>()
+        writeAck = ack
+        val accepted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             gatt.writeCharacteristic(
                 characteristic, value, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-            )
+            ) == BluetoothStatusCodes.SUCCESS
         } else {
             @Suppress("DEPRECATION")
             characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
@@ -327,6 +479,9 @@ class HistoryClient(private val context: Context) {
             @Suppress("DEPRECATION")
             gatt.writeCharacteristic(characteristic)
         }
-        cont.resume(Unit)
+        if (!accepted) throw HistoryException("Write nicht angenommen")
+        // Quittung abwarten; wenn keine kommt, reichen die Pausen zwischen
+        // den Kommandos (200 ms / 1 s), damit nichts GATT_BUSY verliert.
+        withTimeoutOrNull(WRITE_ACK_TIMEOUT_MS) { ack.await() }
     }
 }

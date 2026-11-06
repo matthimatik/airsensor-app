@@ -40,6 +40,45 @@ Einträge (1-Minuten-Auflösung, max. 28800 ≈ 20 Tage):
 .venv\Scripts\python gatt_test.py 1440   # letzte 24 h
 ```
 
+## gatt_debug.py
+
+Wie `gatt_test.py`, aber mit Chunk-Logging (Größe, Zeitstempel, Lücken)
+und Stille-Erkennung: `python gatt_debug.py [count] [idle_s]`. Damit wurde
+sichtbar, dass der Strom nach einer Weile einfach stehen bleibt.
+
+## gatt_stage.py
+
+Gestaffelter Test in **einer** Verbindung: 120 → 1440 → 28800 Einträge,
+mit Chunk-Timing und sauberem Disconnect. Liefert pro Stufe
+`OK`/`BRUCH` inkl. empfangener Bytes und maximaler Lücke.
+
+```powershell
+.venv\Scripts\python gatt_stage.py 28800
+```
+
+## gatt_bisect.py
+
+Findet die größte zuverlässige Anfrage in einer Sitzung: Stufen
+60 → 120 → 240 → … → 28800 aufsteigend, bricht nach der ersten misslungenen
+Stufe ab. Loggt pro Chunk Größe, Zeitpunkt und Lücken – damit wurde
+herausgefunden, dass das Abbrechen **nicht** rein größenabhängig ist
+(730 B liefen, 457 B brachen ab), siehe `../../PROTOCOL.md` Abschnitt 4b.
+
+```powershell
+.venv\Scripts\python gatt_bisect.py
+```
+
+## probe_now.py
+
+Schneller Zustandscheck: Ist die Werbung sichtbar, geht eine Verbindung?
+Beantwortet, ob eine manuelle Windows-Verbindung im Weg ist bzw. ob die
+ATT-Ebene nach einem abgebrochenen Transfer hängt (Werbung da,
+Connect-Timeout).
+
+```powershell
+.venv\Scripts\python probe_now.py
+```
+
 ## connect_probe.py
 
 Verbindungsdiagnose mit Debug-Log: Scannen, Connect, Service-Discovery –
@@ -52,14 +91,19 @@ zeigt, ob der Fehler auf Link- oder ATT-Ebene sitzt:
 ## Status 2026-11-06
 
 - **Werbedaten:** stabil, Dekodierung in `PROTOCOL.md` verifiziert.
-- **GATT-Historie:** beim ersten Versuch lief der Stream (Header meldete
-  28713 Einträge = volle 20-Tage-Puffer), brach aber nach ~600 Einträgen ab
-  und lief danach in Timeouts. `connect_probe.py` zeigt: der **Link kommt
-  zustande** (GattSession ACTIVE), die **Service-Discovery bleibt tot**
-  ("device unreachable when getting services") – der Sensor antwortet nicht
-  auf ATT-Anfragen und hängt wohl noch im abgebrochenen Transfer.
-- Erholung: abwarten oder Batteriezieher (löscht laut pasky/tp357 die
-  Historie – nicht ohne Rücksprache!).
+- **GATT-Historie:** Protokoll vollständig verifiziert – Sync, die 3
+  Kommandos, Header und Framing stimmen. 60/120/240 Einträge liefen
+  komplett durch (auch in `gatt_bisect.py` reproduzierbar); ab 480
+  brach der Strom beliebig ab (nicht größenabhängig), Link tot,
+  Windows-ATT-Ebene hing danach bis zum Bluetooth-Neustart.
+  Details: `../../PROTOCOL.md` Abschnitt 4b.
+- Mehrere **Bluetooth-Neustarts** des Users waren nötig, weil nach jedem
+  Abbruch nur die ATT-Ebene hing (die Registrierung „TP357S (0B85)" als
+  BTHLE-Gerät ist unschädlich, es entsteht kein Pairing).
+- **Konsequenz für die App:** kein Windows-Test mehr nötig; die App
+  rettet Teil-Erträge (Salvage) und macht bei leerer Antwort einen
+  zweiten, kleineren Anlauf. Das Verhalten am Android-Gerät sammelt
+  Feedback über den Nutzer.
 
 ## Befund zur Byte-Lage (wichtig für die App)
 
