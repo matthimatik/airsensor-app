@@ -55,7 +55,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.hirsch.airsensor.AirsensorViewModel
 import de.hirsch.airsensor.HistoryRange
 import de.hirsch.airsensor.data.HistoryPoint
+import de.hirsch.airsensor.physics.ClimateAssessment
+import de.hirsch.airsensor.physics.ClimatePoint
+import de.hirsch.airsensor.physics.Interval
 import de.hirsch.airsensor.physics.absoluteHumidity
+import de.hirsch.airsensor.physics.assessClimate
 import de.hirsch.airsensor.physics.dewPoint
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -63,6 +67,10 @@ import java.util.Date
 import java.util.Locale
 
 private val Violet = Color(0xFFC4B5FD)
+
+/** Bänder der Bewertung (#8). */
+private val VentilationColor = Color(0xFF34D399)
+private val CondensationColor = Color(0xFFFB923C)
 
 /** Darstellbare Kurven; links °C-Achse, rechts Feuchte-Achsen. */
 private enum class Series(val label: String, val color: Color, val leftAxis: Boolean) {
@@ -130,6 +138,8 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
 
     var enabled by remember { mutableStateOf(setOf(Series.TEMP, Series.RH)) }
     var showOutdoor by remember { mutableStateOf(true) }
+    var showBands by remember { mutableStateOf(true) }
+    val config by viewModel.vanConfig.collectAsStateWithLifecycle()
     var selectedMs by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(range) { selectedMs = null }
 
@@ -137,6 +147,14 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
     val times = remember(samples) { samples.map { it.t } }
     val outdoor = remember(chartData.outdoor) { chartData.outdoor.toSamples() }
     val outdoorTimes = remember(outdoor) { outdoor.map { it.t } }
+    // #8: Lüftungsfenster / Kondensatgefahr, gleiche Regeln wie die Empfehlung
+    val assessment = remember(samples, outdoor, config) {
+        assessClimate(
+            samples.map { ClimatePoint(it.t, it.temp, it.rh) },
+            outdoor.map { ClimatePoint(it.t, it.temp, it.rh) },
+            config,
+        )
+    }
     val window = viewport.window(now)
     val isRangeView = viewport == ChartViewport(range.millis)
 
@@ -171,7 +189,16 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
         val shownOutdoor = if (showOutdoor && shown != null) {
             outdoor.nearestWithin(outdoorTimes, shown.t, OUTDOOR_MATCH_MS)
         } else null
-        Readout(shown, shownOutdoor, isSelection = selectedMs != null, bucketMs = bucketOf(points))
+        val shownState = if (showBands && shown != null && shownOutdoor != null) {
+            when {
+                assessment.condensationAt(shown.t) && assessment.ventilationAt(shown.t) ->
+                    "Kondensatgefahr · Lüften hätte geholfen"
+                assessment.condensationAt(shown.t) -> "Kondensatgefahr"
+                assessment.ventilationAt(shown.t) -> "Lüften hätte geholfen"
+                else -> "unauffällig"
+            }
+        } else null
+        Readout(shown, shownOutdoor, shownState, isSelection = selectedMs != null, bucketMs = bucketOf(points))
         Spacer(Modifier.height(6.dp))
 
         if (samples.isEmpty()) {
@@ -185,6 +212,7 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
         }
 
         InteractiveChart(
+            assessment = if (showBands) assessment else ClimateAssessment.EMPTY,
             samples = samples,
             times = times,
             outdoor = if (showOutdoor) outdoor else emptyList(),
@@ -232,6 +260,27 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
                     selectedLabelColor = Color.White,
                 ),
             )
+            FilterChip(
+                selected = showBands,
+                onClick = { showBands = !showBands },
+                label = { Text("Bewertung") },
+                leadingIcon = {
+                    Canvas(Modifier.size(width = 16.dp, height = 10.dp)) {
+                        val a = if (showBands) 1f else 0.35f
+                        val h = size.height / 2 - 1f
+                        drawRect(VentilationColor.copy(alpha = a), size = androidx.compose.ui.geometry.Size(size.width, h))
+                        drawRect(
+                            CondensationColor.copy(alpha = a),
+                            topLeft = Offset(0f, h + 2f),
+                            size = androidx.compose.ui.geometry.Size(size.width, h),
+                        )
+                    }
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = Color.White.copy(alpha = 0.12f),
+                    selectedLabelColor = Color.White,
+                ),
+            )
             Series.entries.forEach { s ->
                 val on = s in enabled
                 FilterChip(
@@ -261,6 +310,20 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
         } else emptyList()
         if (visible.isNotEmpty() || visibleOutdoor.isNotEmpty()) {
             WindowStats(visible, visibleOutdoor, enabled)
+        }
+        if (showBands && assessment != ClimateAssessment.EMPTY) {
+            val v = assessment.ventilationMs(window.startMs, window.endMs)
+            val c = assessment.condensationMs(window.startMs, window.endMs)
+            Column(Modifier.padding(bottom = 4.dp)) {
+                Row {
+                    Text("Lüften hätte geholfen: ", style = MaterialTheme.typography.labelMedium)
+                    Text(formatShare(v, window.spanMs), style = MaterialTheme.typography.labelMedium, color = VentilationColor)
+                }
+                Row {
+                    Text("Kondensatgefahr: ", style = MaterialTheme.typography.labelMedium)
+                    Text(formatShare(c, window.spanMs), style = MaterialTheme.typography.labelMedium, color = CondensationColor)
+                }
+            }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -297,7 +360,7 @@ private fun bucketCenterOffset(points: List<HistoryPoint>): Long {
 }
 
 @Composable
-private fun Readout(sample: Sample?, outdoor: Sample?, isSelection: Boolean, bucketMs: Long) {
+private fun Readout(sample: Sample?, outdoor: Sample?, state: String?, isSelection: Boolean, bucketMs: Long) {
     val dateFormat = remember { SimpleDateFormat("EE dd.MM. HH:mm", Locale.GERMAN) }
     Column(
         Modifier
@@ -311,7 +374,7 @@ private fun Readout(sample: Sample?, outdoor: Sample?, isSelection: Boolean, buc
         if (sample == null) {
             Text("–", style = MaterialTheme.typography.bodyMedium)
         } else {
-            ReadoutValues(sample, outdoor, isSelection, bucketMs, dateFormat)
+            ReadoutValues(sample, outdoor, state, isSelection, bucketMs, dateFormat)
         }
     }
 }
@@ -320,6 +383,7 @@ private fun Readout(sample: Sample?, outdoor: Sample?, isSelection: Boolean, buc
 private fun ReadoutValues(
     sample: Sample,
     outdoor: Sample?,
+    state: String?,
     isSelection: Boolean,
     bucketMs: Long,
     dateFormat: SimpleDateFormat,
@@ -334,6 +398,17 @@ private fun ReadoutValues(
         Spacer(Modifier.height(2.dp))
         ReadoutRow("innen", sample, alpha = 1f)
         if (outdoor != null) ReadoutRow("außen", outdoor, alpha = 0.7f)
+        if (state != null) {
+            Text(
+                state,
+                style = MaterialTheme.typography.labelMedium,
+                color = when {
+                    state.startsWith("Kondensat") -> CondensationColor
+                    state.startsWith("Lüften") -> VentilationColor
+                    else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                },
+            )
+        }
     }
 }
 
@@ -383,6 +458,18 @@ private fun WindowStats(visible: List<Sample>, visibleOutdoor: List<Sample>, ena
     }
 }
 
+/** Dauer und Anteil am Ausschnitt: „45 min (3 %)“, „63 h (38 %)“. */
+private fun formatShare(ms: Long, spanMs: Long): String {
+    val min = ms / 60_000
+    val duration = when {
+        min < 60 -> "$min min"
+        min < 600 -> "%d h %02d min".format(min / 60, min % 60)
+        else -> "${Math.round(min / 60.0)} h"
+    }
+    val pct = if (spanMs > 0) Math.round(100.0 * ms / spanMs) else 0
+    return "$duration ($pct %)"
+}
+
 private fun formatDuration(ms: Long): String {
     val min = ms / 60_000
     return when {
@@ -400,6 +487,7 @@ private fun formatDuration(ms: Long): String {
  */
 @Composable
 private fun InteractiveChart(
+    assessment: ClimateAssessment,
     samples: List<Sample>,
     times: List<Long>,
     outdoor: List<Sample>,
@@ -512,6 +600,22 @@ private fun InteractiveChart(
             val lx = (px - w / 2).coerceIn(2f, size.width - w - 2f)
             drawContext.canvas.nativeCanvas.drawText(label, lx, size.height - 6f, labelPaint)
         }
+
+        // --- Bewertung (#8): leichte Schattierung + zwei Leisten unten -----
+        val strip = 5.dp.toPx()
+        fun band(list: List<Interval>, color: Color, row: Int) {
+            list.forEach { iv ->
+                if (iv.toMs < window.startMs || iv.fromMs > window.endMs) return@forEach
+                val x0 = x(iv.fromMs).coerceIn(padX, padX + plotW)
+                val x1 = x(iv.toMs).coerceIn(padX, padX + plotW)
+                if (x1 - x0 < 0.5f) return@forEach
+                drawRect(color.copy(alpha = 0.06f), Offset(x0, topPad), androidx.compose.ui.geometry.Size(x1 - x0, plotH))
+                val y0 = topPad + plotH - (row + 1) * (strip + 1f)
+                drawRect(color.copy(alpha = 0.85f), Offset(x0, y0), androidx.compose.ui.geometry.Size(x1 - x0, strip))
+            }
+        }
+        band(assessment.ventilation, VentilationColor, row = 1)
+        band(assessment.condensation, CondensationColor, row = 0)
 
         val margin = window.spanMs / 50
         fun inView(p: Sample) = p.t >= window.startMs - margin && p.t <= window.endMs + margin

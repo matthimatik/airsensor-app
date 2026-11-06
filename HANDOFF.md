@@ -148,7 +148,19 @@ Rechte, Physik, Empfehlung, UI, Build grün). Offen:
      den Standort vom 06.11.
    - Alles am Pixel 8 verifiziert, inklusive DB-Migration 1→2 auf dem
      bestehenden Bestand.
-6. **Später (vom User zurückgestellt):** Sensorboden-Logik nach einem
+6. **Roadmap auf GitHub (Milestones v0.4 / v0.5 / v0.6 / Backlog,
+   Epics mit Sub-Issues #6–#28).** Erledigt aus v0.4:
+   - **#10 (#11–#13):** Dashboard-Warnungen für „Sensor nicht gesehen“,
+     Batterie und fehlende/veraltete Außenwerte.
+   - **#6 (#7, #8):** Lüftungsfenster und Kondensatgefahr als Leisten
+     im Verlauf. Es gelten dieselben Kriterien wie in `recommend()`
+     (`isVentilationWorthwhile` / `isCondensationRisk`).
+   - **Befund 31.10.–06.11.:** Kondensatgefahr in 68 % der Zeit,
+     Lüften hätte in 38 % geholfen. Die Kondensat-Marge mit dem User
+     prüfen.
+   - Als Nächstes in v0.4 offen: #9 Schimmelrisiko-Zusammenfassung
+     (baut auf `assessClimate` auf), #14 CSV-Export.
+7. **Später (vom User zurückgestellt):** Sensorboden-Logik nach einem
    Batteriewechsel am Gerät testen, GitHub Actions für die Unit-Tests,
    offene Protokolldetails (`PROTOCOL.md` Abschnitt 5), Performance mit
    1 Jahr Daten (erst testbar, wenn die Daten angesammelt sind).
