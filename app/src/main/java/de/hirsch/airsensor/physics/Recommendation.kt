@@ -37,6 +37,8 @@ data class VanConfig(
     val minOpenWindowTempC: Double = 8.0,
     /** Ab dieser rel. Feuchte zählt eine Phase fürs Schimmelrisiko (%, #9). */
     val moldRhThreshold: Double = 70.0,
+    /** In dieser Zeit soll das Wärmemodell die Zieltemperatur erreichen (min, #22). */
+    val heatUpMinutes: Double = 60.0,
 ) {
     /**
      * Macht widersprüchliche Kombinationen konsistent: max. Heizleistung ≥
@@ -72,6 +74,8 @@ fun recommend(
     indoor: Conditions,
     outdoor: Conditions,
     config: VanConfig = VanConfig(),
+    /** Heizplan aus dem Wärmemodell (#22); null = lineare Regel. */
+    heating: HeatingPlan? = null,
 ): Recommendation {
     @Suppress("NAME_SHADOWING")
     val config = config.normalized()
@@ -94,25 +98,32 @@ fun recommend(
 
     // --- Heizleistung aus dem Temperaturdefizit ----------------------------
     val deficitK = config.targetTempC - indoor.tempC
-    val heaterKw = when {
-        deficitK <= 0.0 -> 0.0
-        // volle Leistung ab fullPowerDeficitK, linear dazwischen ab 1 K
-        else -> {
-            val t = ((deficitK - 1.0) / (config.fullPowerDeficitK - 1.0)).coerceIn(0.0, 1.0)
-            val kw = config.minHeaterKw + t * (config.maxHeaterKw - config.minHeaterKw)
-            (kw * 10).roundToInt() / 10.0
+    val heaterKw: Double
+    if (heating != null) {
+        // Wärmemodell (#22) statt linearer Regel
+        heaterKw = heating.kw
+        reasons += heating.reason
+    } else {
+        heaterKw = when {
+            deficitK <= 0.0 -> 0.0
+            // volle Leistung ab fullPowerDeficitK, linear dazwischen ab 1 K
+            else -> {
+                val t = ((deficitK - 1.0) / (config.fullPowerDeficitK - 1.0)).coerceIn(0.0, 1.0)
+                val kw = config.minHeaterKw + t * (config.maxHeaterKw - config.minHeaterKw)
+                (kw * 10).roundToInt() / 10.0
+            }
         }
-    }
-    when {
-        heaterKw <= 0.0 ->
-            reasons += "Innen %.1f °C erreicht den Zielwert %.0f °C – Heizung aus."
-                .format(indoor.tempC, config.targetTempC)
-        heaterKw >= config.maxHeaterKw ->
-            reasons += "Innen %.1f °C, %.1f K unter dem Ziel %.0f °C – Heizung auf Volllast %.1f kW."
-                .format(indoor.tempC, deficitK, config.targetTempC, heaterKw)
-        else ->
-            reasons += "Innen %.1f °C, %.1f K unter dem Ziel %.0f °C – Heizleistung %.1f kW."
-                .format(indoor.tempC, deficitK, config.targetTempC, heaterKw)
+        when {
+            heaterKw <= 0.0 ->
+                reasons += "Innen %.1f °C erreicht den Zielwert %.0f °C – Heizung aus."
+                    .format(indoor.tempC, config.targetTempC)
+            heaterKw >= config.maxHeaterKw ->
+                reasons += "Innen %.1f °C, %.1f K unter dem Ziel %.0f °C – Heizung auf Volllast %.1f kW."
+                    .format(indoor.tempC, deficitK, config.targetTempC, heaterKw)
+            else ->
+                reasons += "Innen %.1f °C, %.1f K unter dem Ziel %.0f °C – Heizleistung %.1f kW."
+                    .format(indoor.tempC, deficitK, config.targetTempC, heaterKw)
+        }
     }
 
     // --- Lüften: absolute Feuchte vergleichen -------------------------------

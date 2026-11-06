@@ -22,6 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import de.hirsch.airsensor.UiState
+import de.hirsch.airsensor.physics.HeatModel
+import de.hirsch.airsensor.physics.HeatModelStatus
 import de.hirsch.airsensor.physics.VanConfig
 import kotlin.math.roundToInt
 
@@ -74,6 +76,10 @@ private val SETTINGS = listOf(
         "Schimmelrisiko ab", "Ab dieser rel. Feuchte zählt die Zeit in der Schimmelrisiko-Übersicht.", "%",
         55.0, 90.0, 1.0, { it.moldRhThreshold }, { c, v -> c.copy(moldRhThreshold = v) },
     ),
+    Setting(
+        "Aufheizzeit bis Ziel", "Sobald das Wärmemodell genug gelernt hat: In dieser Zeit soll die Zieltemperatur erreicht sein.", "min",
+        15.0, 180.0, 15.0, { it.heatUpMinutes }, { c, v -> c.copy(heatUpMinutes = v) },
+    ),
 )
 
 private fun Setting.format(v: Double): String =
@@ -88,6 +94,7 @@ fun SettingsScreen(
     exportRangeLabel: String,
     onExport: (allData: Boolean) -> Unit,
     exportStatus: String?,
+    heatModel: HeatModelStatus? = null,
 ) {
     Column(
         Modifier
@@ -110,6 +117,11 @@ fun SettingsScreen(
                 Text("Standard wiederherstellen")
             }
         }
+
+        // ---- Wärmemodell (#21) -------------------------------------------
+        Spacer(Modifier.height(8.dp))
+        Text("Wärmemodell des Vans", style = MaterialTheme.typography.titleMedium)
+        HeatModelInfo(heatModel)
 
         // ---- CSV-Export (#14) -------------------------------------------
         Spacer(Modifier.height(8.dp))
@@ -162,6 +174,68 @@ private fun RecommendationPreview(state: UiState) {
             if (rec.condensationRisk) {
                 Text("Kondensatgefahr", style = MaterialTheme.typography.bodySmall, color = Amber)
             }
+        }
+    }
+}
+
+/** Lernstand bzw. gelernte Kennwerte des Wärmemodells (#21). */
+@Composable
+private fun HeatModelInfo(status: HeatModelStatus?) {
+    val dim = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(PanelBg, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        if (status == null) {
+            Text("wird berechnet …", style = MaterialTheme.typography.bodySmall, color = dim)
+        } else {
+            val m = status.model
+            val hours = status.samples / 6.0
+            val heatH = status.heatingSamples / 6.0
+            val minH = HeatModel.MIN_SAMPLES / 6.0
+            val minHeatH = HeatModel.MIN_HEATING_SAMPLES / 6.0
+            val ready = m?.usable == true
+            Text(
+                if (ready) "In Verwendung – die Heizempfehlung nutzt das Modell."
+                else "Lernt noch – die Heizempfehlung nutzt bis dahin die lineare Regel.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (ready) Teal else Amber,
+            )
+            Text(
+                "Nachtdaten mit bekanntem Ist-Zustand: %.1f h von %.0f h, davon mit Heizung %.1f h von %.0f h"
+                    .format(hours, minH, heatH, minHeatH) + (m?.let { " · Güte R² %.2f".format(it.r2) } ?: ""),
+                style = MaterialTheme.typography.bodySmall,
+                color = dim,
+            )
+            if (m != null && m.heatPerKw > 0 && m.lossClosed > 0) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Zeitkonstante (geschlossen): %.1f h · Wärmeverlust: %.0f W/K".format(m.timeConstantH, m.lossWattPerK),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    "Heizung: +%.1f K/h je kW (Wärmekapazität %.2f kWh/K)".format(m.heatPerKw, m.capacityKwhPerK),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                val names = listOf("Lüfter 100 %", "Luke angeklappt", "Luke offen", "Fenster spaltbreit", "Fenster offen")
+                val losses = listOf(m.lossFan100, m.lossHatchSlight, m.lossHatchOpen, m.lossWindowSlight, m.lossWindowOpen)
+                val parts = names.indices.map { i ->
+                    if (m.ventSamples[i] < 6) "${names[i]}: noch keine Daten"
+                    else "${names[i]}: %+.0f %%".format(100 * losses[i] / m.lossClosed)
+                }
+                Text(
+                    "Mehr Wärmeverlust gegenüber geschlossen – " + parts.joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Text(
+                "Lernt nur aus Nachtstunden (19–7 Uhr), weil die Sonne noch nicht im Modell ist. " +
+                    "Grundlage ist der im Dashboard gepflegte Ist-Zustand.",
+                style = MaterialTheme.typography.labelSmall,
+                color = dim,
+            )
         }
     }
 }

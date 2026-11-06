@@ -178,8 +178,25 @@ Rechte, Physik, Empfehlung, UI, Build grün). Offen:
      - #18: Die Vorhersage erscheint gepunktet im Verlauf, mit
        Vorlauf über `ChartViewport.futureMs`.
      - Fix: Das Wetter wird jetzt unabhängig vom Sensor geladen.
-   - Als Nächstes käme v0.6 (Wärmemodell, Epic #19). Das braucht
-     zuerst einige Wochen Daten mit erfasster Heizungsnutzung (#20).
+   - **v0.6 (Epic #19) umgesetzt, wartet auf Daten:**
+     - **#20:** Der Ist-Zustand wird erfasst: Heizung (kW), Dachlüfter
+       0–100 %, Dachluke (zu mit Dauerbelüftung / angeklappt / offen) und
+       Seitenfenster (zu / spaltbreit / offen). Gespeichert wird das in
+       der Tabelle `van_states` (DB v3).
+     - **#21:** `estimateHeatModel()` ist ein Ein-Kapazitäts-Modell mit
+       Lüftungstermen, geschätzt per Ridge-Regression.
+       - Datengrundlage: nur Nachtstunden, 15 min Einschwingzeit nach
+         jedem Zustandswechsel.
+       - Verwendet wird es ab 24 h Nachtdaten mit 6 h Heizung und
+         R² ≥ 0,4.
+       - Lernstand und Kennwerte stehen in den Einstellungen.
+     - **#22:** Mit verwendbarem Modell kommt die Heizleistung aus
+       `heatingPlan()`, im aktuell erfassten Lüftungszustand. Grundlage
+       ist die neue Einstellung „Aufheizzeit bis Ziel“.
+     - **Offen:** #30 (Sonneneinstrahlung, damit auch Tagesstunden
+       zählen).
+     - **Wichtig:** Das Modell lernt nur, wenn der User den Ist-Zustand im
+       Dashboard pflegt, während der Sensor im Van ist.
 7. **Später (vom User zurückgestellt):** Sensorboden-Logik nach einem
    Batteriewechsel am Gerät testen, GitHub Actions für die Unit-Tests,
    offene Protokolldetails (`PROTOCOL.md` Abschnitt 5), Performance mit

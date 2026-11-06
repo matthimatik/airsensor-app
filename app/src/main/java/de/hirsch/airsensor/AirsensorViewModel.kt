@@ -29,6 +29,10 @@ import de.hirsch.airsensor.location.LocationProvider
 import de.hirsch.airsensor.physics.Conditions
 import de.hirsch.airsensor.physics.ClimatePoint
 import de.hirsch.airsensor.physics.ForecastAdvice
+import de.hirsch.airsensor.physics.HeatModel
+import de.hirsch.airsensor.physics.HeatModelStatus
+import de.hirsch.airsensor.physics.estimateHeatModel
+import de.hirsch.airsensor.physics.heatingPlan
 import de.hirsch.airsensor.physics.forecastAdvice
 import de.hirsch.airsensor.physics.MoldSummary
 import de.hirsch.airsensor.physics.Recommendation
@@ -61,7 +65,9 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -141,6 +147,7 @@ private data class AdviceInputs(
     val outdoor: OutdoorReading?,
     val config: VanConfig,
     val forecast: List<ClimatePoint>,
+    val heat: Pair<HeatModelStatus?, VanState?>,
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -268,6 +275,30 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
         chartViewport.value = viewport
     }
 
+    /**
+     * Wärmemodell (#21) aus den letzten 60 Tagen; stündlich und bei jeder
+     * Änderung des Ist-Zustands neu geschätzt.
+     */
+    val heatModel: StateFlow<HeatModelStatus?> = combine(
+        flow {
+            while (true) {
+                emit(System.currentTimeMillis())
+                delay(60 * 60_000L)
+            }
+        },
+        vanStateDao.latestFlow(),
+    ) { now, _ -> now }
+        .mapLatest { now ->
+            val from = now - TimeUnit.DAYS.toMillis(60)
+            estimateHeatModel(
+                indoor = dao.buckets(CHART_KINDS, from, now, MOLD_BUCKET_MS).first().toClimatePoints(),
+                outdoor = dao.buckets(OUTDOOR_KINDS, from - 2 * 60 * 60_000L, now, MOLD_BUCKET_MS).first().toClimatePoints(),
+                states = vanStateDao.range(from, now),
+            )
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
     /** Gespeicherte 24-h-Vorhersage (#16) als Klimapunkte. */
     private val forecastPoints = dao.range(MeasurementKind.OUTDOOR_FORECAST, 0L)
         .map { list -> list.map { ClimatePoint(it.timestampMs, it.tempC, it.humidityPercent) } }
@@ -275,16 +306,16 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
     private val adviceClock = SimpleDateFormat("HH:mm", Locale.GERMAN)
 
     val uiState: StateFlow<UiState> = combine(
-        combine(indoorFlow, outdoorFlow, vanConfig, forecastPoints, ::AdviceInputs),
+        combine(indoorFlow, outdoorFlow, vanConfig, forecastPoints, combine(heatModel, vanState, ::Pair), ::AdviceInputs),
         messageFlow,
         historyBusyFlow,
         weatherBusyFlow,
         outdoorProblemFlow,
-    ) { (indoor, outdoor, config, forecast), message, historyBusy, weatherBusy, outdoorProblem ->
+    ) { (indoor, outdoor, config, forecast, heat), message, historyBusy, weatherBusy, outdoorProblem ->
         UiState(
             indoor = indoor,
             outdoor = outdoor,
-            recommendation = indoor?.let { buildRecommendation(it, outdoor, config) },
+            recommendation = indoor?.let { buildRecommendation(it, outdoor, config, heat.first?.model, heat.second) },
             forecastAdvice = indoor?.let {
                 forecastAdvice(
                     indoor = it.conditions,
@@ -310,10 +341,16 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
         indoor: IndoorState,
         outdoor: OutdoorReading?,
         config: VanConfig,
+        model: HeatModel? = null,
+        state: VanState? = null,
     ): Recommendation {
         val out = outdoor?.let { Conditions(it.tempC, it.humidityPercent) }
             ?: indoor.conditions
-        return recommend(indoor.conditions, out, config)
+        // Wärmemodell (#22) nur mit echten Außenwerten und genug Daten
+        val plan = if (outdoor != null && model?.usable == true) {
+            model.heatingPlan(indoor.conditions.tempC, outdoor.tempC, state, config)
+        } else null
+        return recommend(indoor.conditions, out, config, plan)
     }
 
     /**

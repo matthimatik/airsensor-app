@@ -191,6 +191,7 @@ fun AirsensorApp(viewModel: AirsensorViewModel = viewModel()) {
                         onReset = viewModel::resetVanConfig,
                         exportRangeLabel = "Letzte ${range.label}",
                         exportStatus = exportStatus,
+                        heatModel = viewModel.heatModel.collectAsStateWithLifecycle().value,
                         onExport = { all ->
                             scope.launch {
                                 exportStatus = "Exportiere …"
