@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Einfaches Thermometer-Icon -->
+    <group android:translateX="40" android:translateY="26">
+        <path
+            android:fillColor="#4ADE80"
+            android:pathData="M14,4 a7,7 0 0 1 7,7 v24.5 a11,11 0 1 1 -14,0 V11 a7,7 0 0 1 7,-7z" />
+        <path
+            android:fillColor="#0E1512"
+            android:pathData="M14,16 a3,3 0 0 0 -3,3 v20.5 a6,6 0 1 0 6,0 V19 a3,3 0 0 0 -3,-3z" />
+    </group>
+</vector>

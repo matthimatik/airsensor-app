@@ -1,0 +1,1 @@
+# Platzhalter – Minify derzeit deaktiviert.
