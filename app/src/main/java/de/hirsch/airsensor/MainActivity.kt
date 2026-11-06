@@ -93,6 +93,8 @@ fun AirsensorApp(viewModel: AirsensorViewModel = viewModel()) {
     ) { results ->
         if (results.values.all { it }) {
             viewModel.startScanning()
+            // Standort ist jetzt erlaubt: Wetter nicht erst in 15 min holen
+            viewModel.refreshWeather()
         } else {
             viewModel.clearMessage()
         }
@@ -110,16 +112,19 @@ fun AirsensorApp(viewModel: AirsensorViewModel = viewModel()) {
         }
     }
 
-    // Außenwerte holen, sobald der Sensor liefert; danach alle 15 Minuten.
-    LaunchedEffect(state.indoor != null) {
-        if (state.indoor != null) {
+    // Außenwerte unabhängig vom Sensor: sofort beim Start, dann alle 15 min.
+    // (Vorher erst nach dem ersten Sensorpaket – bis dahin fehlten Außenwerte
+    // und die Warnung „Keine Außenwerte“ erschien grundlos.)
+    LaunchedEffect(Unit) {
+        while (true) {
             viewModel.refreshWeather()
-            viewModel.backfillHistory()
-            while (true) {
-                delay(15 * 60_000)
-                viewModel.refreshWeather()
-            }
+            delay(15 * 60_000)
         }
+    }
+
+    // Historie nachladen, sobald der Sensor gefunden ist (Adresse bekannt).
+    LaunchedEffect(state.indoor != null) {
+        if (state.indoor != null) viewModel.backfillHistory()
     }
 
     Scaffold(
