@@ -48,10 +48,14 @@ class HistoryClient(private val context: Context) {
 
     data class HistoryRecord(val timestampMs: Long, val tempC: Double, val humidityPercent: Int)
 
-    /** Ergebnis eines Historie-Downloads, Datensätze neueste zuerst. */
+    /**
+     * Ergebnis eines Historie-Downloads. [records] sind Minuten-Slots, neueste
+     * zuerst: Index i = Anfrageminute − i. `null` = unplausibler Wert (Lücke),
+     * der Slot bleibt erhalten, damit sich ältere Werte nicht verschieben.
+     */
     data class FetchResult(
         val requestTimeMs: Long,
-        val records: List<Pair<Double, Int>>,
+        val records: List<Pair<Double, Int>?>,
         val complete: Boolean,
         /** Tatsächlich angefragte Einträge (der Retry fragt weniger an). */
         val requested: Int,
@@ -104,15 +108,16 @@ class HistoryClient(private val context: Context) {
          * @param buf roher, konkatenierter Notify-Strom (ab `cc cc`)
          * @param allowPartial liefert bei abgebrochenem Stream die
          *   vollständig angekommenen Datensätze statt eines Fehlers
-         * @return Datensätze neueste zuerst als Paare aus Temperatur in °C und
-         *   Feuchte in Prozent
+         * @return Minuten-Slots neueste zuerst als Paare aus Temperatur in °C
+         *   und Feuchte in Prozent; unplausible Werte als `null`, damit der
+         *   Index weiterhin der Minute entspricht (Issue #1)
          * @throws HistoryException bei defektem Rahmen, unplausiblen Werten
          *   oder wenn nichts Verwertbares ankommen ist
          */
         internal fun decodeHistory(
             buf: ByteArray,
             allowPartial: Boolean = false,
-        ): List<Pair<Double, Int>> {
+        ): List<Pair<Double, Int>?> {
             if (buf.size < 7 || buf[0] != 0xCC.toByte() || buf[1] != 0xCC.toByte() ||
                 buf[2] != 0x01.toByte()
             ) {
@@ -149,9 +154,11 @@ class HistoryClient(private val context: Context) {
                 val off = i * 3
                 val raw = (payload[off].toInt() and 0xFF) or
                     ((payload[off + 1].toInt() and 0xFF) shl 8)
-                Pair(raw.toShort().toInt() / 10.0, payload[off + 2].toInt() and 0xFF)
-            }.filter { (tempC, humidity) -> tempC in -40.0..85.0 && humidity in 0..100 }
-            if (records.isEmpty()) {
+                val tempC = raw.toShort().toInt() / 10.0
+                val humidity = payload[off + 2].toInt() and 0xFF
+                if (tempC in -40.0..85.0 && humidity in 0..100) Pair(tempC, humidity) else null
+            }
+            if (records.all { it == null }) {
                 throw HistoryException("Keine plausiblen Werte im Rahmen")
             }
             return records

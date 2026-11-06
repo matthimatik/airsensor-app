@@ -1,6 +1,7 @@
 package de.hirsch.airsensor.ble
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -36,15 +37,15 @@ class HistoryClientDecodeTest {
         val records = listOf(21.4 to 62, -3.5 to 40, 0.0 to 0, 59.9 to 100, 18.3 to 58)
         val out = HistoryClient.decodeHistory(frame(records))
         assertEquals(5, out.size)
-        assertEquals(21.4, out[0].first, 1e-9)
-        assertEquals(62, out[0].second)
-        assertEquals(-3.5, out[1].first, 1e-9)
-        assertEquals(40, out[1].second)
-        assertEquals(0.0, out[2].first, 1e-9)
-        assertEquals(59.9, out[3].first, 1e-9)
-        assertEquals(100, out[3].second)
-        assertEquals(18.3, out[4].first, 1e-9)
-        assertEquals(58, out[4].second)
+        assertEquals(21.4, out[0]!!.first, 1e-9)
+        assertEquals(62, out[0]!!.second)
+        assertEquals(-3.5, out[1]!!.first, 1e-9)
+        assertEquals(40, out[1]!!.second)
+        assertEquals(0.0, out[2]!!.first, 1e-9)
+        assertEquals(59.9, out[3]!!.first, 1e-9)
+        assertEquals(100, out[3]!!.second)
+        assertEquals(18.3, out[4]!!.first, 1e-9)
+        assertEquals(58, out[4]!!.second)
     }
 
     @Test
@@ -74,8 +75,8 @@ class HistoryClientDecodeTest {
         val cut = full.copyOf(7 + 3 * 4 + 1)
         val out = HistoryClient.decodeHistory(cut, allowPartial = true)
         assertEquals(4, out.size)
-        assertEquals(15.0, out[0].first, 1e-9)
-        assertEquals(18.0, out[3].first, 1e-9)
+        assertEquals(15.0, out[0]!!.first, 1e-9)
+        assertEquals(18.0, out[3]!!.first, 1e-9)
     }
 
     @Test
@@ -86,7 +87,7 @@ class HistoryClientDecodeTest {
         val cut = full.copyOf(full.size - 1)
         val out = HistoryClient.decodeHistory(cut, allowPartial = true)
         assertEquals(6, out.size)
-        assertEquals(25.0, out[5].first, 1e-9)
+        assertEquals(25.0, out[5]!!.first, 1e-9)
     }
 
     @Test
@@ -99,13 +100,34 @@ class HistoryClientDecodeTest {
     }
 
     @Test
-    fun `unplausible Werte werden gefiltert`() {
+    fun `unplausible Werte werden zu Luecken`() {
         val good = 21.0 to 50
         val badHumidity = 20.0 to 200 // 200 % gibt es nicht
         val badTemp = 500.0 to 30 // 500 °C gibt es nicht
         val out = HistoryClient.decodeHistory(frame(listOf(badHumidity, good, badTemp)))
-        assertEquals(1, out.size)
-        assertEquals(21.0, out[0].first, 1e-9)
+        assertEquals(3, out.size)
+        assertNull(out[0])
+        assertEquals(21.0, out[1]!!.first, 1e-9)
+        assertNull(out[2])
+    }
+
+    @Test
+    fun `Ausreisser verschiebt aeltere Werte nicht (Issue 1)`() {
+        // neueste zuerst: Index i = Minute i vor der Anfrage
+        val out = HistoryClient.decodeHistory(
+            frame(listOf(20.0 to 50, 20.1 to 51, 500.0 to 30, 20.3 to 53, 20.4 to 54))
+        )
+        assertEquals(5, out.size)
+        assertNull(out[2])
+        assertEquals(20.3, out[3]!!.first, 1e-9)
+        assertEquals(54, out[4]!!.second)
+    }
+
+    @Test
+    fun `nur unplausible Werte wirft Fehler`() {
+        assertThrows(HistoryException::class.java) {
+            HistoryClient.decodeHistory(frame(listOf(500.0 to 30, 20.0 to 200)))
+        }
     }
 
     @Test

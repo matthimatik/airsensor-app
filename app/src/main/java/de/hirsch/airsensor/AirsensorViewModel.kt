@@ -262,7 +262,9 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
                 val records = result.records
                 val base = requestTime / 60_000 * 60_000
                 val cutoff = now - TimeUnit.DAYS.toMillis(HISTORY_RETENTION_DAYS)
-                val items = records.mapIndexed { index, (tempC, humidity) ->
+                // Index = Minute; Lücken (null) überspringen, ohne zu verschieben
+                val items = records.mapIndexedNotNull { index, record ->
+                    val (tempC, humidity) = record ?: return@mapIndexedNotNull null
                     Measurement(
                         timestampMs = base - index * 60_000,
                         kind = kind,
