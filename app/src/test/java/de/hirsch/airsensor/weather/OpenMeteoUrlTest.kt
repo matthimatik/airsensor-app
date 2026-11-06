@@ -48,14 +48,18 @@ class OpenMeteoUrlTest {
     }
 
     @Test
-    fun historyUrlUsesDotsAndClampsPastDays() {
+    fun rangeUrlUsesDotsAndUtcDates() {
         Locale.setDefault(Locale.GERMANY)
+        // 2026-10-17 23:30 UTC .. 2026-11-06 00:30 UTC
+        val from = 1_792_279_800_000L
+        val to = 1_793_925_000_000L
 
-        val url = OpenMeteo.buildHistoryUrl(52.12345, 13.12345, pastDays = 500)
+        val url = OpenMeteo.buildRangeUrl(52.12345, 13.12345, from, to)
 
         assertTrue(url, url.contains("latitude=52.12345"))
         assertTrue(url, url.contains("hourly=temperature_2m,relative_humidity_2m"))
-        assertTrue(url, url.contains("past_days=92"))
+        assertTrue(url, url.contains("start_date=2026-10-17"))
+        assertTrue(url, url.contains("end_date=2026-11-06"))
         assertTrue(url, url.contains("timeformat=unixtime"))
     }
 

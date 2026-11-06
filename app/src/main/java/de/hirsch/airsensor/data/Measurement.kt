@@ -10,6 +10,8 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import androidx.room.Upsert
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 /** Herkunft eines Messwerts. */
@@ -122,8 +124,21 @@ data class HistoryPoint(
     val humidityPercent: Double,
 )
 
-@Database(entities = [Measurement::class], version = 1, exportSchema = false)
+@Database(entities = [Measurement::class, LocationFix::class], version = 2, exportSchema = false)
 @TypeConverters(Converters::class)
 abstract class AirsensorDatabase : RoomDatabase() {
     abstract fun measurementDao(): MeasurementDao
+    abstract fun locationDao(): LocationDao
+
+    companion object {
+        /** v2: Standortverlauf des Vans für die Außenhistorie (Issue #5). */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `locations` (`timestampMs` INTEGER NOT NULL, " +
+                        "`latitude` REAL NOT NULL, `longitude` REAL NOT NULL, PRIMARY KEY(`timestampMs`))"
+                )
+            }
+        }
+    }
 }

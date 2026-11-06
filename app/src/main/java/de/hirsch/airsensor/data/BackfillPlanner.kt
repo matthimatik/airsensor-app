@@ -46,4 +46,32 @@ object BackfillPlanner {
             .coerceIn(1, maxRecords.toLong())
             .toInt()
     }
+
+    private const val HOUR_MS = 60 * MINUTE_MS
+
+    /**
+     * Fehlende Zeiträume der Außenhistorie. Schon geladene Stunden bleiben
+     * unangetastet, damit sie nicht mit einem späteren Van-Standort
+     * überschrieben werden (Issue #5).
+     *
+     * @param coveredFromMs bisher geladener Bereich (Anfang), `null` = nichts
+     * @param coveredToMs bisher geladener Bereich (Ende), `null` = nichts
+     * @return Bereiche [from, to), älteste zuerst
+     */
+    fun outdoorRanges(
+        nowMs: Long,
+        oldestIndoorMs: Long,
+        coveredFromMs: Long?,
+        coveredToMs: Long?,
+        maxPastMs: Long,
+        refreshEveryMs: Long,
+    ): List<Pair<Long, Long>> {
+        // auf volle Stunde abrunden: Open-Meteo liefert Stundenwerte
+        val earliest = maxOf(oldestIndoorMs, nowMs - maxPastMs) / HOUR_MS * HOUR_MS
+        if (coveredFromMs == null || coveredToMs == null) return listOf(earliest to nowMs)
+        val ranges = mutableListOf<Pair<Long, Long>>()
+        if (earliest < coveredFromMs - HOUR_MS) ranges += earliest to coveredFromMs
+        if (nowMs - coveredToMs >= refreshEveryMs) ranges += (coveredToMs - HOUR_MS) to nowMs
+        return ranges
+    }
 }

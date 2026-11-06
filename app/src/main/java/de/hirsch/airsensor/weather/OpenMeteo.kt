@@ -29,19 +29,24 @@ object OpenMeteo {
             "&current=temperature_2m,relative_humidity_2m" +
             "&timezone=auto"
 
-    /** Maximale Rückschau des Forecast-Endpunkts (`past_days`). */
+    /** Maximale Rückschau des Forecast-Endpunkts (Tage). */
     const val MAX_PAST_DAYS = 92
 
     /**
-     * Stündliche Außenwerte der letzten [pastDays] Tage (Modellwerte am
-     * Standort, Zeit als Unix-Sekunden in UTC).
+     * Stündliche Außenwerte für einen Datumsbereich (UTC-Kalendertage) –
+     * für Abschnitte, in denen der Van an einem Ort stand.
      */
-    fun buildHistoryUrl(latitude: Double, longitude: Double, pastDays: Int): String =
-        "https://api.open-meteo.com/v1/forecast" +
+    fun buildRangeUrl(latitude: Double, longitude: Double, fromMs: Long, toMs: Long): String {
+        val day = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }
+        return "https://api.open-meteo.com/v1/forecast" +
             "?latitude=%.5f&longitude=%.5f".format(Locale.US, latitude, longitude) +
             "&hourly=temperature_2m,relative_humidity_2m" +
-            "&past_days=${pastDays.coerceIn(1, MAX_PAST_DAYS)}&forecast_days=1" +
+            "&start_date=${day.format(java.util.Date(fromMs))}" +
+            "&end_date=${day.format(java.util.Date(toMs))}" +
             "&timeformat=unixtime&timezone=GMT"
+    }
 
     /**
      * Fügt die stündlichen Arrays zusammen: nur vollständige Stunden bis
@@ -63,25 +68,24 @@ object OpenMeteo {
         }
 
     /**
-     * Holt die stündliche Außenhistorie (für den Verlauf).
+     * Holt die stündlichen Außenwerte in [[fromMs], [toMs]) an einem Ort
+     * (nur vergangene Stunden).
      *
      * @throws IOException bei Netzwerk- oder Parse-Fehlern
      */
-    suspend fun fetchHistory(latitude: Double, longitude: Double, pastDays: Int): List<OutdoorReading> =
+    suspend fun fetchRange(latitude: Double, longitude: Double, fromMs: Long, toMs: Long): List<OutdoorReading> =
         withContext(Dispatchers.IO) {
-            val body = get(buildHistoryUrl(latitude, longitude, pastDays))
-            val hourly = JSONObject(body).getJSONObject("hourly")
+            val hourly = JSONObject(get(buildRangeUrl(latitude, longitude, fromMs, toMs)))
+                .getJSONObject("hourly")
             val time = hourly.getJSONArray("time")
-            val temp = hourly.getJSONArray("temperature_2m")
-            val hum = hourly.getJSONArray("relative_humidity_2m")
             fun doubles(a: org.json.JSONArray) =
                 (0 until a.length()).map { if (a.isNull(it)) null else a.getDouble(it) }
             hourlyReadings(
                 timesSec = (0 until time.length()).map { time.getLong(it) },
-                temps = doubles(temp),
-                humidities = doubles(hum),
+                temps = doubles(hourly.getJSONArray("temperature_2m")),
+                humidities = doubles(hourly.getJSONArray("relative_humidity_2m")),
                 nowMs = System.currentTimeMillis(),
-            )
+            ).filter { it.fetchedAtMs >= fromMs && it.fetchedAtMs < toMs }
         }
 
     private fun get(url: String): String {

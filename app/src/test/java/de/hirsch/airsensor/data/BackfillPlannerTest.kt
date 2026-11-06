@@ -39,6 +39,49 @@ class BackfillPlannerTest {
         assertEquals(max, plan(windowStart - 10 * min, now - 2 * min, windowStart - 5 * min))
     }
 
+    // ---- Außenhistorie (Issue #5) -------------------------------------------
+
+    private val hour = 60 * min
+    private val day = 24 * hour
+
+    private fun outdoor(oldestIndoor: Long, from: Long?, to: Long?) =
+        BackfillPlanner.outdoorRanges(now, oldestIndoor, from, to, maxPastMs = 92 * day, refreshEveryMs = 3 * hour)
+
+    @Test
+    fun `aussen - erster Lauf holt alles ab voller Stunde`() {
+        val oldest = now - 20 * day + 17 * min
+        val r = outdoor(oldest, null, null)
+        assertEquals(1, r.size)
+        assertEquals(oldest / hour * hour, r[0].first)
+        assertEquals(now, r[0].second)
+    }
+
+    @Test
+    fun `aussen - aktueller Bestand holt nichts`() {
+        val from = (now - 20 * day) / hour * hour
+        assertEquals(emptyList<Pair<Long, Long>>(), outdoor(now - 20 * day, from, now - hour))
+    }
+
+    @Test
+    fun `aussen - nach 3 h nur die juengsten Stunden, alte bleiben`() {
+        val from = (now - 20 * day) / hour * hour
+        val r = outdoor(now - 20 * day, from, now - 5 * hour)
+        assertEquals(listOf((now - 6 * hour) to now), r)
+    }
+
+    @Test
+    fun `aussen - aeltere Innenhistorie holt nur den fehlenden Anfang`() {
+        val from = now - 7 * day
+        val r = outdoor(now - 20 * day, from, now - hour)
+        assertEquals(listOf(((now - 20 * day) / hour * hour) to from), r)
+    }
+
+    @Test
+    fun `aussen - nicht weiter als 92 Tage zurueck`() {
+        val r = outdoor(now - 400 * day, null, null)
+        assertEquals((now - 92 * day) / hour * hour, r[0].first)
+    }
+
     @Test
     fun `nach Batteriewechsel genuegt der Bestand ab dem Sensorboden`() {
         val floor = now - 2 * 1440 * min

@@ -129,10 +129,29 @@ Rechte, Physik, Empfehlung, UI, Build grün). Offen:
    **Am Pixel 8 verifiziert:** 28800 Einträge (20 Tage, Sensor läuft seit
    17.10.2026) in 13,6 s komplett. Vorher scheiterte der Transfer am
    Live-Paket-Filter (PROTOCOL.md 4c). Pinch-Zoom und Doppeltipp
-   sind am Gerät noch nicht getestet, weil adb keine Mehrfinger-Gesten
-   kann. Tippen/Ziehen und Zeitraumwechsel laufen.
-5. **Danach sammeln:** UI-Verbesserungen, Schwellwerte der Empfehlung,
-   Zeitraster der Graphen, Verhalten bei leerem/fehlendem Sensor.
+   hat der User selbst getestet, beides funktioniert.
+5. **v0.3 (2026-11-06, Issues #1–#5 auf GitHub):**
+   - **#1:** Ausreißer in der Sensor-Historie bleiben als `null`-Slot
+     erhalten, damit sich ältere Zeitstempel nicht verschieben.
+   - **#2:** Flamme als Heizungs-Icon.
+   - **#3:** Außenwerte im Verlauf, gestrichelt und per Chip „Außen“
+     schaltbar. Stündliche Open-Meteo-Werte werden für den Zeitraum der
+     Sensor-Historie nachgeladen.
+   - **#4:** Tab „Einstellungen“ mit Schiebereglern für alle
+     `VanConfig`-Werte, inklusive Volllast-Schwelle (vorher fest 8 K),
+     Live-Vorschau und „Standard wiederherstellen“.
+   - **#5:** Standortverlauf (Tabelle `locations`, DB v2) bei jedem
+     Wetter-Update. Die Außenhistorie nutzt je Stunde den Ort, an dem der
+     Van zuletzt gesehen wurde, und überschreibt schon geladene Stunden
+     nicht.
+   - **Grenze #5:** Für die Zeit vor dem 06.11.2026 kennt die App nur
+     den Standort vom 06.11.
+   - Alles am Pixel 8 verifiziert, inklusive DB-Migration 1→2 auf dem
+     bestehenden Bestand.
+6. **Später (vom User zurückgestellt):** Sensorboden-Logik nach einem
+   Batteriewechsel am Gerät testen, GitHub Actions für die Unit-Tests,
+   offene Protokolldetails (`PROTOCOL.md` Abschnitt 5), Performance mit
+   1 Jahr Daten (erst testbar, wenn die Daten angesammelt sind).
 
 Bekannte Einschränkungen von v0.1 (bewusst so):
 - Kein automatischer Lückenschluss im Hintergrund (User-Entscheid:

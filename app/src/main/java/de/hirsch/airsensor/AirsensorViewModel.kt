@@ -3,6 +3,7 @@ package de.hirsch.airsensor
 import android.app.Application
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.Room
@@ -11,6 +12,9 @@ import de.hirsch.airsensor.ble.SensorScanner
 import de.hirsch.airsensor.data.AirsensorDatabase
 import de.hirsch.airsensor.data.BackfillPlanner
 import de.hirsch.airsensor.data.HistoryPoint
+import de.hirsch.airsensor.data.LocationDao
+import de.hirsch.airsensor.data.LocationFix
+import de.hirsch.airsensor.data.LocationTimeline
 import de.hirsch.airsensor.data.Measurement
 import de.hirsch.airsensor.data.VanConfigStore
 import de.hirsch.airsensor.data.MeasurementDao
@@ -60,9 +64,12 @@ private const val PREF_SENSOR_FLOOR_MS = "sensorHistoryFloorMs"
 private val CHART_KINDS = listOf(MeasurementKind.INDOOR_HISTORY, MeasurementKind.INDOOR_LIVE)
 private val OUTDOOR_KINDS = listOf(MeasurementKind.OUTDOOR)
 
-/** Ab hier ist die Außenhistorie (Open-Meteo) schon geladen. */
-private const val PREF_OUTDOOR_COVERED_FROM_MS = "outdoorCoveredFromMs"
-private const val PREF_OUTDOOR_FETCHED_AT_MS = "outdoorHistoryFetchedAtMs"
+/** Bereich, für den die Außenhistorie (Open-Meteo) schon geladen ist. */
+private const val PREF_OUTDOOR_RANGE_FROM_MS = "outdoorRangeFromMs"
+private const val PREF_OUTDOOR_RANGE_TO_MS = "outdoorRangeToMs"
+
+/** Obergrenze Open-Meteo-Anfragen pro Nachladen (viele Ortswechsel). */
+private const val MAX_OUTDOOR_REQUESTS = 100
 
 /** Außenhistorie höchstens so oft neu holen (stündliche Modellwerte). */
 private const val OUTDOOR_HISTORY_INTERVAL_MS = 3 * 60 * 60_000L
@@ -93,6 +100,7 @@ data class UiState(
 class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
 
     private val dao: MeasurementDao = AirsensorDatabaseHolder.get(app).measurementDao()
+    private val locationDao: LocationDao = AirsensorDatabaseHolder.get(app).locationDao()
     private val scanner = SensorScanner(app)
     private val historyClient = HistoryClient(app)
     private val locationProvider = LocationProvider(app)
@@ -252,7 +260,8 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     )
                 }
-                backfillOutdoorHistory(pos.latitude, pos.longitude)
+                rememberLocation(pos.latitude, pos.longitude)
+                backfillOutdoorHistory()
             } catch (e: Exception) {
                 messageFlow.value = "Wetter-API fehlgeschlagen: ${e.message}"
             } finally {
@@ -262,41 +271,66 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Stündliche Außenwerte für den Zeitraum der Sensor-Historie nachladen
-     * (Open-Meteo, max. 92 Tage). Näherung: Für die Vergangenheit kennt die
-     * App nur den aktuellen Standort. Läuft höchstens alle 3 h, oder wenn
-     * die Innenhistorie weiter zurückreicht als die schon geladenen Werte.
+     * Merkt sich den Standort (≈ Van), wenn er neu ist: frühestens alle
+     * 10 min oder sofort bei > 500 m Ortswechsel.
      */
-    private suspend fun backfillOutdoorHistory(latitude: Double, longitude: Double) {
+    private suspend fun rememberLocation(latitude: Double, longitude: Double) {
+        val now = System.currentTimeMillis()
+        val last = locationDao.latest()
+        val isNew = last == null ||
+            now - last.timestampMs >= 10 * 60_000L ||
+            LocationTimeline.distanceMeters(last.latitude, last.longitude, latitude, longitude) > 500.0
+        if (isNew) locationDao.insert(LocationFix(now, latitude, longitude))
+    }
+
+    /**
+     * Stündliche Außenwerte für den Zeitraum der Sensor-Historie nachladen
+     * (Open-Meteo, max. 92 Tage) – je Stunde für den Ort, an dem der Van
+     * damals zuletzt gesehen wurde (Issue #5). Nur fehlende Bereiche:
+     * älter als der Bestand, und alle 3 h die jüngsten Stunden.
+     */
+    private suspend fun backfillOutdoorHistory() {
         val now = System.currentTimeMillis()
         val oldestIndoor = dao.oldestTimestamp(MeasurementKind.INDOOR_HISTORY)
             ?: (now - TimeUnit.DAYS.toMillis(1))
-        val coveredFrom = prefs.getLong(PREF_OUTDOOR_COVERED_FROM_MS, Long.MAX_VALUE)
-        val fetchedAt = prefs.getLong(PREF_OUTDOOR_FETCHED_AT_MS, 0L)
-        val needsOlder = oldestIndoor < coveredFrom - 60 * 60_000L
-        if (!needsOlder && now - fetchedAt < OUTDOOR_HISTORY_INTERVAL_MS) return
+        val coveredFrom = prefs.getLong(PREF_OUTDOOR_RANGE_FROM_MS, -1L).takeIf { it >= 0 }
+        val coveredTo = prefs.getLong(PREF_OUTDOOR_RANGE_TO_MS, -1L).takeIf { it >= 0 }
+        val ranges = BackfillPlanner.outdoorRanges(
+            nowMs = now,
+            oldestIndoorMs = oldestIndoor,
+            coveredFromMs = coveredFrom,
+            coveredToMs = coveredTo,
+            maxPastMs = TimeUnit.DAYS.toMillis(OpenMeteo.MAX_PAST_DAYS.toLong()) - 60 * 60_000L,
+            refreshEveryMs = OUTDOOR_HISTORY_INTERVAL_MS,
+        )
+        if (ranges.isEmpty()) return
         try {
-            val days = ((now - oldestIndoor) / TimeUnit.DAYS.toMillis(1) + 1)
-                .coerceIn(1, OpenMeteo.MAX_PAST_DAYS.toLong()).toInt()
-            val readings = OpenMeteo.fetchHistory(latitude, longitude, days)
-            dao.upsertAll(
-                readings.map {
-                    Measurement(
-                        timestampMs = it.fetchedAtMs,
-                        kind = MeasurementKind.OUTDOOR,
-                        tempC = it.tempC,
-                        humidityPercent = it.humidityPercent,
-                    )
-                }
-            )
+            val fixes = locationDao.all()
+            val segments = ranges.flatMap { (from, to) -> LocationTimeline.segments(fixes, from, to) }
+                .take(MAX_OUTDOOR_REQUESTS)
+            for (seg in segments) {
+                val readings = OpenMeteo.fetchRange(seg.latitude, seg.longitude, seg.fromMs, seg.toMs)
+                dao.upsertAll(
+                    readings.map {
+                        Measurement(
+                            timestampMs = it.fetchedAtMs,
+                            kind = MeasurementKind.OUTDOOR,
+                            tempC = it.tempC,
+                            humidityPercent = it.humidityPercent,
+                        )
+                    }
+                )
+            }
+            Log.i("Outdoor", "Aussenhistorie: ${ranges.size} Bereich(e), ${segments.size} Standort-Abschnitt(e)")
             prefs.edit()
-                .putLong(PREF_OUTDOOR_FETCHED_AT_MS, now)
-                .putLong(PREF_OUTDOOR_COVERED_FROM_MS, minOf(coveredFrom, now - TimeUnit.DAYS.toMillis(days.toLong())))
+                .putLong(PREF_OUTDOOR_RANGE_FROM_MS, minOf(coveredFrom ?: Long.MAX_VALUE, ranges.first().first))
+                .putLong(PREF_OUTDOOR_RANGE_TO_MS, now)
                 .apply()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // Außenhistorie ist ein Extra – aktuelle Werte bleiben gültig
+            // Außenhistorie ist ein Extra – aktuelle Werte bleiben gültig;
+            // der Bereich bleibt offen und wird beim nächsten Update erneut versucht
             messageFlow.value = "Außenhistorie fehlgeschlagen: ${e.message}"
         }
     }
@@ -387,6 +421,7 @@ object AirsensorDatabaseHolder {
                 context.applicationContext,
                 AirsensorDatabase::class.java,
                 "airsensor.db",
-            ).build().also { instance = it }
+            ).addMigrations(AirsensorDatabase.MIGRATION_1_2)
+                .build().also { instance = it }
         }
 }
