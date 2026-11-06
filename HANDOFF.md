@@ -168,8 +168,18 @@ Rechte, Physik, Empfehlung, UI, Build grün). Offen:
      - Inhalt: Innen-, Außen- und Standortzeilen chronologisch.
      - Technik: in 7-Tage-Abschnitten gelesen, FileProvider auf
        `cache/exports`.
-   - **v0.4 ist damit komplett.** Als Nächstes kommt v0.5
-     (Wettervorhersage, Epic #15).
+   - **v0.4 ist damit komplett.**
+   - **v0.5 (Epic #15) erledigt:**
+     - #16: 24-h-Vorhersage als `OUTDOOR_FORECAST`, wird bei jedem
+       Wetter-Update ersetzt.
+     - #17: `forecastAdvice()` ergänzt die Empfehlung um eine
+       „Vorausschau“: kommende oder endende Kondensatgefahr, bestes
+       Lüftungsfenster, „jetzt lüften, bevor es kritisch wird“.
+     - #18: Die Vorhersage erscheint gepunktet im Verlauf, mit
+       Vorlauf über `ChartViewport.futureMs`.
+     - Fix: Das Wetter wird jetzt unabhängig vom Sensor geladen.
+   - Als Nächstes käme v0.6 (Wärmemodell, Epic #19). Das braucht
+     zuerst einige Wochen Daten mit erfasster Heizungsnutzung (#20).
 7. **Später (vom User zurückgestellt):** Sensorboden-Logik nach einem
    Batteriewechsel am Gerät testen, GitHub Actions für die Unit-Tests,
    offene Protokolldetails (`PROTOCOL.md` Abschnitt 5), Performance mit
