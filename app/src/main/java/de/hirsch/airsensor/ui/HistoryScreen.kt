@@ -110,10 +110,20 @@ private const val OUTDOOR_GAP_MS = 3 * 60 * 60_000L
 
 private val OutdoorDash = PathEffect.dashPathEffect(floatArrayOf(10f, 7f))
 
-private fun List<HistoryPoint>.toSamples(): List<Sample> {
-    val offset = bucketCenterOffset(this)
+/**
+ * Punkte in die Mitte ihres Abfrage-Buckets legen. Die Mitte kommt aus der
+ * Bucket-Größe, nicht aus dem Punktabstand – sonst landeten stündliche
+ * Außenwerte bei feinen Buckets 30 min zu spät.
+ */
+private fun List<HistoryPoint>.toSamples(bucketMs: Long): List<Sample> {
+    val offset = if (bucketMs > 60_000L) bucketMs / 2 else 0L
     return map { Sample(it.bucketStart + offset, it.tempC, it.humidityPercent) }
 }
+
+private val ForecastDots = PathEffect.dashPathEffect(floatArrayOf(1f, 7f))
+
+/** Vorhersage nur bis so weit voraus zeigen (#16: 24 h). */
+private const val FORECAST_HORIZON_MS = 24 * 60 * 60_000L
 
 /** Nächster Punkt zu [ms], aber nur wenn höchstens [toleranceMs] entfernt. */
 private fun List<Sample>.nearestWithin(times: List<Long>, ms: Long, toleranceMs: Long): Sample? =
@@ -143,10 +153,13 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
     var selectedMs by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(range) { selectedMs = null }
 
-    val samples = remember(points) { points.toSamples() }
+    val samples = remember(points) { points.toSamples(chartData.bucketMs) }
     val times = remember(samples) { samples.map { it.t } }
-    val outdoor = remember(chartData.outdoor) { chartData.outdoor.toSamples() }
+    val outdoor = remember(chartData.outdoor) { chartData.outdoor.toSamples(chartData.bucketMs) }
     val outdoorTimes = remember(outdoor) { outdoor.map { it.t } }
+    val showForecast by viewModel.chartShowForecast.collectAsStateWithLifecycle()
+    val forecast = remember(chartData.forecast) { chartData.forecast.toSamples(chartData.bucketMs) }
+    val forecastTimes = remember(forecast) { forecast.map { it.t } }
     // #8: Lüftungsfenster / Kondensatgefahr, gleiche Regeln wie die Empfehlung
     val assessment = remember(samples, outdoor, config) {
         assessClimate(
@@ -156,7 +169,7 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
         )
     }
     val window = viewport.window(now)
-    val isRangeView = viewport == ChartViewport(range.millis)
+    val isRangeView = viewport == viewModel.rangeViewport(range)
 
     Column(Modifier.padding(16.dp)) {
         // ---- Zeitraum -------------------------------------------------------
@@ -183,12 +196,15 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
 
         // ---- Ablesezeile ---------------------------------------------------
         val visible = samples.filter { it.t in window.startMs..window.endMs }
-        val shown = selectedMs?.let { ms ->
+        val inFuture = selectedMs != null && selectedMs!! > now && showForecast
+        val shown = if (inFuture) null else selectedMs?.let { ms ->
             samples.getOrNull(nearestIndex(times, ms))
         } ?: visible.lastOrNull()
-        val shownOutdoor = if (showOutdoor && shown != null) {
-            outdoor.nearestWithin(outdoorTimes, shown.t, OUTDOOR_MATCH_MS)
-        } else null
+        val shownOutdoor = when {
+            inFuture -> forecast.nearestWithin(forecastTimes, selectedMs!!, OUTDOOR_MATCH_MS)
+            showOutdoor && shown != null -> outdoor.nearestWithin(outdoorTimes, shown.t, OUTDOOR_MATCH_MS)
+            else -> null
+        }
         val shownState = if (showBands && shown != null && shownOutdoor != null) {
             when {
                 assessment.condensationAt(shown.t) && assessment.ventilationAt(shown.t) ->
@@ -198,7 +214,12 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
                 else -> "unauffällig"
             }
         } else null
-        Readout(shown, shownOutdoor, shownState, isSelection = selectedMs != null, bucketMs = bucketOf(points))
+        Readout(
+            shown, shownOutdoor, shownState,
+            isSelection = selectedMs != null,
+            isForecast = inFuture,
+            bucketMs = chartData.bucketMs,
+        )
         Spacer(Modifier.height(6.dp))
 
         if (samples.isEmpty()) {
@@ -217,12 +238,17 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
             times = times,
             outdoor = if (showOutdoor) outdoor else emptyList(),
             outdoorTimes = if (showOutdoor) outdoorTimes else emptyList(),
+            forecast = if (showForecast) forecast else emptyList(),
+            forecastTimes = if (showForecast) forecastTimes else emptyList(),
+            nowMs = now,
             window = window,
             enabled = enabled,
             selectedMs = selectedMs,
             modifier = Modifier.fillMaxWidth().height(280.dp),
             onSelect = { selectedMs = it },
-            onWindowChange = { w -> viewModel.setChartViewport(ChartViewport.of(w, System.currentTimeMillis())) },
+            onWindowChange = { w ->
+                viewModel.setChartViewport(ChartViewport.of(w, System.currentTimeMillis(), viewport.futureMs))
+            },
             onReset = {
                 selectedMs = null
                 viewModel.selectHistoryRange(range)
@@ -230,7 +256,8 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
             limits = {
                 val n = System.currentTimeMillis()
                 val minStart = minOf(oldestMs ?: (n - range.millis), n - range.millis)
-                minStart to n
+                val maxEnd = if (showForecast && forecast.isNotEmpty()) n + FORECAST_HORIZON_MS else n
+                minStart to maxEnd
             },
         )
         Spacer(Modifier.height(8.dp))
@@ -252,6 +279,27 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
                             Offset(size.width, size.height / 2),
                             strokeWidth = 2.5f,
                             pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 5f)),
+                        )
+                    }
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = Color.White.copy(alpha = 0.12f),
+                    selectedLabelColor = Color.White,
+                ),
+            )
+            FilterChip(
+                selected = showForecast,
+                onClick = { viewModel.setShowForecast(!showForecast) },
+                label = { Text("Vorhersage") },
+                leadingIcon = {
+                    Canvas(Modifier.size(width = 16.dp, height = 10.dp)) {
+                        drawLine(
+                            Color.White.copy(alpha = if (showForecast) 0.9f else 0.3f),
+                            Offset(1f, size.height / 2),
+                            Offset(size.width, size.height / 2),
+                            strokeWidth = 3f,
+                            cap = StrokeCap.Round,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(1f, 6f)),
                         )
                     }
                 },
@@ -328,7 +376,8 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "Tippen/Ziehen: ablesen · 2 Finger: zoomen & verschieben · Doppeltipp: zurück" +
-                    if (showOutdoor) " · gestrichelt: außen (Open-Meteo)" else "",
+                    (if (showOutdoor) " · gestrichelt: außen (Open-Meteo)" else "") +
+                    (if (showForecast) " · gepunktet: Vorhersage" else ""),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
                 modifier = Modifier.weight(1f),
@@ -343,24 +392,15 @@ fun HistoryScreen(viewModel: AirsensorViewModel) {
     }
 }
 
-/** Abstand zweier Punkte = Bucket-Größe (für die Anzeige „Ø 10 min“). */
-private fun bucketOf(points: List<HistoryPoint>): Long {
-    if (points.size < 2) return 60_000L
-    var min = Long.MAX_VALUE
-    for (i in 1 until minOf(points.size, 50)) {
-        min = minOf(min, points[i].bucketStart - points[i - 1].bucketStart)
-    }
-    return min.coerceAtLeast(60_000L)
-}
-
-/** Punkte in der Bucket-Mitte zeichnen (Mittelwert über den Bucket). */
-private fun bucketCenterOffset(points: List<HistoryPoint>): Long {
-    val b = bucketOf(points)
-    return if (b > 60_000L) b / 2 else 0L
-}
-
 @Composable
-private fun Readout(sample: Sample?, outdoor: Sample?, state: String?, isSelection: Boolean, bucketMs: Long) {
+private fun Readout(
+    sample: Sample?,
+    outdoor: Sample?,
+    state: String?,
+    isSelection: Boolean,
+    isForecast: Boolean,
+    bucketMs: Long,
+) {
     val dateFormat = remember { SimpleDateFormat("EE dd.MM. HH:mm", Locale.GERMAN) }
     Column(
         Modifier
@@ -371,32 +411,39 @@ private fun Readout(sample: Sample?, outdoor: Sample?, state: String?, isSelecti
         // kein return@Column: frühes Return aus einem Inline-Composable
         // bringt mit Compose-Compiler 1.5.8 die Gruppen durcheinander
         // (Absturz in ComposerImpl.exitGroup, 2026-11-06)
-        if (sample == null) {
+        if (sample == null && outdoor == null) {
             Text("–", style = MaterialTheme.typography.bodyMedium)
         } else {
-            ReadoutValues(sample, outdoor, state, isSelection, bucketMs, dateFormat)
+            ReadoutValues(sample, outdoor, state, isSelection, isForecast, bucketMs, dateFormat)
         }
     }
 }
 
 @Composable
 private fun ReadoutValues(
-    sample: Sample,
+    sample: Sample?,
     outdoor: Sample?,
     state: String?,
     isSelection: Boolean,
+    isForecast: Boolean,
     bucketMs: Long,
     dateFormat: SimpleDateFormat,
 ) {
     Column {
-        val avg = if (bucketMs > 60_000L) " · Ø ${formatDuration(bucketMs)}" else ""
+        val avg = if (bucketMs > 60_000L && !isForecast) " · Ø ${formatDuration(bucketMs)}" else ""
+        val t = sample?.t ?: outdoor!!.t
+        val prefix = when {
+            isForecast -> "Vorhersage · "
+            isSelection -> ""
+            else -> "zuletzt · "
+        }
         Text(
-            (if (isSelection) "" else "zuletzt · ") + dateFormat.format(Date(sample.t)) + avg,
+            prefix + dateFormat.format(Date(t)) + avg,
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+            color = if (isForecast) SkyBlue else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
         )
         Spacer(Modifier.height(2.dp))
-        ReadoutRow("innen", sample, alpha = 1f)
+        if (sample != null) ReadoutRow("innen", sample, alpha = 1f)
         if (outdoor != null) ReadoutRow("außen", outdoor, alpha = 0.7f)
         if (state != null) {
             Text(
@@ -492,6 +539,9 @@ private fun InteractiveChart(
     times: List<Long>,
     outdoor: List<Sample>,
     outdoorTimes: List<Long>,
+    forecast: List<Sample>,
+    forecastTimes: List<Long>,
+    nowMs: Long,
     window: TimeWindow,
     enabled: Set<Series>,
     selectedMs: Long?,
@@ -622,12 +672,30 @@ private fun InteractiveChart(
         val visible = samples.filter(::inView)
         // Außen: einen Punkt über den Rand hinaus, damit die Linie bis an den Rand reicht
         val visibleOut = outdoor.filter { it.t >= window.startMs - OUTDOOR_GAP_MS && it.t <= window.endMs + OUTDOOR_GAP_MS }
-        if (visible.isEmpty() && visibleOut.isEmpty()) return@Canvas
+        val visibleFc = forecast.filter { it.t >= window.startMs - OUTDOOR_GAP_MS && it.t <= window.endMs + OUTDOOR_GAP_MS }
+
+        // --- „jetzt“ + Zukunft leicht getönt (#18) ---------------------------
+        if (nowMs in window.startMs..window.endMs && window.endMs > nowMs + 60_000L) {
+            val nx = x(nowMs)
+            drawRect(
+                Color.White.copy(alpha = 0.035f),
+                Offset(nx, topPad),
+                androidx.compose.ui.geometry.Size(padX + plotW - nx, plotH),
+            )
+            drawLine(Color.White.copy(alpha = 0.3f), Offset(nx, topPad), Offset(nx, topPad + plotH), 1.5f)
+            val label = "jetzt"
+            drawContext.canvas.nativeCanvas.drawText(
+                label, (nx + 4f).coerceAtMost(padX + plotW - labelPaint.measureText(label)), topPad + labelPaint.textSize, labelPaint,
+            )
+        }
+
+        if (visible.isEmpty() && visibleOut.isEmpty() && visibleFc.isEmpty()) return@Canvas
 
         // --- Y-Skalen aus dem sichtbaren Ausschnitt (innen + außen) --------
         fun rangeOf(series: List<Series>): Pair<Double, Double>? {
             val vals = series.flatMap { s ->
-                visible.map { it.value(s) } + visibleOut.filter(::inView).map { it.value(s) }
+                visible.map { it.value(s) } + visibleOut.filter(::inView).map { it.value(s) } +
+                    visibleFc.filter(::inView).map { it.value(s) }
             }.filter { !it.isNaN() }
             return if (vals.isEmpty()) null else vals.min() to vals.max()
         }
@@ -708,6 +776,13 @@ private fun InteractiveChart(
                         style = Stroke(width = 2f, cap = StrokeCap.Butt, join = StrokeJoin.Round, pathEffect = OutdoorDash),
                     )
                 }
+                if (visibleFc.isNotEmpty()) {
+                    drawPath(
+                        pathOf(visibleFc, s, scale, OUTDOOR_GAP_MS),
+                        s.color.copy(alpha = 0.85f),
+                        style = Stroke(width = 3f, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = ForecastDots),
+                    )
+                }
                 drawPath(
                     pathOf(visible, s, scale, gapMs),
                     s.color,
@@ -721,7 +796,28 @@ private fun InteractiveChart(
         }
 
         // --- Fadenkreuz ------------------------------------------------------
-        selectedMs?.let { ms ->
+        selectedMs?.takeIf { it > nowMs && forecast.isNotEmpty() }?.let { ms ->
+            val p = forecast.nearestWithin(forecastTimes, ms, OUTDOOR_MATCH_MS) ?: return@let
+            if (p.t < window.startMs || p.t > window.endMs) return@let
+            val px = x(p.t)
+            drawLine(
+                SkyBlue.copy(alpha = 0.6f),
+                Offset(px, topPad),
+                Offset(px, topPad + plotH),
+                1.5f,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f)),
+            )
+            Series.entries.filter { it in enabled }.forEach { s ->
+                val scale = scaleOf(s) ?: return@forEach
+                val v = p.value(s)
+                if (!v.isNaN()) {
+                    val c = Offset(px, y(scale.fraction(v)))
+                    drawCircle(PanelBg, 5f, c)
+                    drawCircle(s.color, 4f, c, style = Stroke(2f))
+                }
+            }
+        }
+        selectedMs?.takeIf { it <= nowMs || forecast.isEmpty() }?.let { ms ->
             val idx = nearestIndex(times, ms)
             val p = samples.getOrNull(idx) ?: return@let
             if (p.t < window.startMs || p.t > window.endMs) return@let

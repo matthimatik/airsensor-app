@@ -47,22 +47,27 @@ data class TimeWindow(val startMs: Long, val endMs: Long) {
     }
 }
 
-/** Zoom-Ansicht: Breite plus Ende; `endMs == null` = folgt der aktuellen Zeit. */
-data class ChartViewport(val spanMs: Long, val endMs: Long? = null) {
+/**
+ * Zoom-Ansicht: Breite plus Ende; `endMs == null` = folgt der aktuellen
+ * Zeit und endet [futureMs] nach „jetzt“ (Vorlauf für die Vorhersage, #18).
+ */
+data class ChartViewport(val spanMs: Long, val endMs: Long? = null, val futureMs: Long = 0L) {
     fun window(nowMs: Long): TimeWindow {
-        val end = endMs ?: nowMs
+        val end = endMs ?: (nowMs + futureMs)
         return TimeWindow(end - spanMs, end)
     }
 
     companion object {
-        /** Bis 1 min vor „jetzt“ gilt ein Fenster als live (wandert mit). */
-        fun of(window: TimeWindow, nowMs: Long): ChartViewport =
-            ChartViewport(
-                spanMs = window.spanMs,
-                endMs = if (window.endMs >= nowMs - MINUTE_MS) null else window.endMs,
-            )
+        /** Endet ein Fenster (±1 min) bei „jetzt + Vorlauf“, gilt es als live. */
+        fun of(window: TimeWindow, nowMs: Long, futureMs: Long = 0L): ChartViewport {
+            val live = kotlin.math.abs(window.endMs - (nowMs + futureMs)) <= MINUTE_MS
+            return ChartViewport(window.spanMs, if (live) null else window.endMs, futureMs)
+        }
     }
 }
+
+/** Vorlauf in die Zukunft je Zeitraum: 1/6 der Breite, höchstens 24 h. */
+fun forecastLeadMs(spanMs: Long): Long = minOf(DAY_MS, spanMs / 6)
 
 private val BUCKET_STEPS_MIN = longArrayOf(1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440)
 

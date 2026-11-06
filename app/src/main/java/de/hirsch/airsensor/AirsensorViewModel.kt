@@ -34,6 +34,7 @@ import de.hirsch.airsensor.physics.VanConfig
 import de.hirsch.airsensor.physics.recommend
 import de.hirsch.airsensor.ui.ChartQuery
 import de.hirsch.airsensor.ui.ChartViewport
+import de.hirsch.airsensor.ui.forecastLeadMs
 import de.hirsch.airsensor.weather.OpenMeteo
 import de.hirsch.airsensor.weather.OutdoorReading
 import java.io.File
@@ -79,6 +80,7 @@ private const val PREF_SENSOR_FLOOR_MS = "sensorHistoryFloorMs"
 
 private val CHART_KINDS = listOf(MeasurementKind.INDOOR_HISTORY, MeasurementKind.INDOOR_LIVE)
 private val OUTDOOR_KINDS = listOf(MeasurementKind.OUTDOOR)
+private val FORECAST_KINDS = listOf(MeasurementKind.OUTDOOR_FORECAST)
 
 /** Bereich, für den die Außenhistorie (Open-Meteo) schon geladen ist. */
 private const val PREF_OUTDOOR_RANGE_FROM_MS = "outdoorRangeFromMs"
@@ -101,6 +103,10 @@ private fun List<HistoryPoint>.toClimatePoints(): List<ClimatePoint> =
 data class ChartData(
     val indoor: List<HistoryPoint> = emptyList(),
     val outdoor: List<HistoryPoint> = emptyList(),
+    /** 24-h-Vorhersage (#18). */
+    val forecast: List<HistoryPoint> = emptyList(),
+    /** Bucket-Größe der Abfrage (für die Punktlage und „Ø 10 min“). */
+    val bucketMs: Long = 60_000L,
 )
 
 data class IndoorState(
@@ -160,8 +166,13 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
 
     val historyRangeFlow = MutableStateFlow(HistoryRange.DAYS_7)
 
+    /** Vorhersage im Verlauf zeigen (#18). */
+    val chartShowForecast = MutableStateFlow(true)
+
     /** Aktueller Zoom-Ausschnitt des Verlaufs (bleibt beim Tab-Wechsel erhalten). */
-    val chartViewport = MutableStateFlow(ChartViewport(HistoryRange.DAYS_7.millis))
+    val chartViewport = MutableStateFlow(
+        ChartViewport(HistoryRange.DAYS_7.millis, futureMs = forecastLeadMs(HistoryRange.DAYS_7.millis))
+    )
 
     /** Uhr für live mitwandernde Fenster. */
     private val minuteTicker = flow {
@@ -181,7 +192,8 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
             combine(
                 dao.buckets(CHART_KINDS, q.fromMs, q.toMs, q.bucketMs),
                 dao.buckets(OUTDOOR_KINDS, q.fromMs, q.toMs, q.bucketMs),
-            ) { indoor, outdoor -> ChartData(indoor, outdoor) }
+                dao.buckets(FORECAST_KINDS, q.fromMs, q.toMs, q.bucketMs),
+            ) { indoor, outdoor, forecast -> ChartData(indoor, outdoor, forecast, q.bucketMs) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChartData())
 
@@ -214,7 +226,19 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectHistoryRange(range: HistoryRange) {
         historyRangeFlow.value = range
-        chartViewport.value = ChartViewport(range.millis)
+        chartViewport.value = rangeViewport(range)
+    }
+
+    /** Standardansicht eines Zeitraums: live, mit Vorlauf, falls Vorhersage an. */
+    fun rangeViewport(range: HistoryRange): ChartViewport =
+        ChartViewport(range.millis, futureMs = if (chartShowForecast.value) forecastLeadMs(range.millis) else 0L)
+
+    fun setShowForecast(show: Boolean) {
+        chartShowForecast.value = show
+        val vp = chartViewport.value
+        if (vp.endMs == null) {
+            chartViewport.value = vp.copy(futureMs = if (show) forecastLeadMs(vp.spanMs) else 0L)
+        }
     }
 
     fun setChartViewport(viewport: ChartViewport) {

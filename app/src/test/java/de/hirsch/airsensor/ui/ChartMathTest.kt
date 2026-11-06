@@ -62,6 +62,25 @@ class ChartMathTest {
     }
 
     @Test
+    fun `live fenster mit Vorlauf in die Zukunft`() {
+        val now = 1_000 * day
+        val lead = 4 * hour
+        val vp = ChartViewport(day, futureMs = lead)
+        assertEquals(TimeWindow(now - day + lead, now + lead), vp.window(now))
+        // Geste endet am Vorlauf-Rand -> bleibt live mit Vorlauf
+        assertEquals(vp, ChartViewport.of(TimeWindow(now - day + lead + 20_000, now + lead + 20_000), now, lead))
+        // verschoben in die Zukunft -> festes Ende
+        assertEquals(now + 10 * hour, ChartViewport.of(TimeWindow(now, now + 10 * hour), now, lead).endMs)
+    }
+
+    @Test
+    fun `vorlauf ist ein Sechstel, hoechstens 24 h`() {
+        assertEquals(4 * hour, forecastLeadMs(day))
+        assertEquals(day, forecastLeadMs(7 * day))
+        assertEquals(day, forecastLeadMs(365 * day))
+    }
+
+    @Test
     fun `bucket waechst mit dem Zeitraum`() {
         assertEquals(min, bucketFor(day))
         assertEquals(10 * min, bucketFor(7 * day))
