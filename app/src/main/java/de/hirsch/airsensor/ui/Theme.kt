@@ -10,6 +10,7 @@ val Teal = Color(0xFF4ADE80)
 val TealDim = Color(0xFF16A34A)
 val Amber = Color(0xFFFBBF24)
 val SkyBlue = Color(0xFF7DD3FC)
+val Danger = Color(0xFFF87171)
 val PanelBg = Color(0xFF151E1A)
 val ScreenBg = Color(0xFF0E1512)
 

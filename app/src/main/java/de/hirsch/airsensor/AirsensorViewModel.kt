@@ -94,6 +94,8 @@ data class UiState(
     val message: String? = null,
     val historyBusy: Boolean = false,
     val weatherBusy: Boolean = false,
+    /** Warum Außenwerte fehlen oder veraltet sind (kein GPS, API-Fehler), sonst null. */
+    val outdoorProblem: String? = null,
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -115,6 +117,7 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
     private val messageFlow = MutableStateFlow<String?>(null)
     private val historyBusyFlow = MutableStateFlow(false)
     private val weatherBusyFlow = MutableStateFlow(false)
+    private val outdoorProblemFlow = MutableStateFlow<String?>(null)
 
     private var lastStoredIndoorMs = 0L
     private var lastStoredOutdoorMs = 0L
@@ -166,7 +169,8 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
         messageFlow,
         historyBusyFlow,
         weatherBusyFlow,
-    ) { (indoor, outdoor, config), message, historyBusy, weatherBusy ->
+        outdoorProblemFlow,
+    ) { (indoor, outdoor, config), message, historyBusy, weatherBusy, outdoorProblem ->
         UiState(
             indoor = indoor,
             outdoor = outdoor,
@@ -174,6 +178,7 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
             message = message,
             historyBusy = historyBusy,
             weatherBusy = weatherBusy,
+            outdoorProblem = outdoorProblem,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
 
@@ -243,12 +248,12 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val pos = locationProvider.currentLocation()
                 if (pos == null) {
-                    messageFlow.value = "Kein GPS-Fix – Außenwerte fehlen"
+                    outdoorProblemFlow.value = "Kein GPS-Fix"
                     return@launch
                 }
                 val reading = OpenMeteo.fetch(pos.latitude, pos.longitude)
                 outdoorFlow.value = reading
-                messageFlow.value = null
+                outdoorProblemFlow.value = null
                 if (System.currentTimeMillis() - lastStoredOutdoorMs >= 10 * 60_000) {
                     lastStoredOutdoorMs = System.currentTimeMillis()
                     dao.insert(
@@ -262,8 +267,10 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 rememberLocation(pos.latitude, pos.longitude)
                 backfillOutdoorHistory()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                messageFlow.value = "Wetter-API fehlgeschlagen: ${e.message}"
+                outdoorProblemFlow.value = "Wetter-API fehlgeschlagen: ${e.message}"
             } finally {
                 weatherBusyFlow.value = false
             }

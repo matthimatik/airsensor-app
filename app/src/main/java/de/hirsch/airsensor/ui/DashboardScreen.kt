@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -15,7 +16,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Air
+import androidx.compose.material.icons.filled.Battery3Bar
+import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.BatteryFull
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Window
 import androidx.compose.material3.Card
@@ -25,15 +30,24 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import de.hirsch.airsensor.DashboardWarning
 import de.hirsch.airsensor.IndoorState
+import de.hirsch.airsensor.SENSOR_STALE_MS
 import de.hirsch.airsensor.UiState
+import de.hirsch.airsensor.WarningAction
+import de.hirsch.airsensor.WarningLevel
+import de.hirsch.airsensor.dashboardWarnings
+import kotlinx.coroutines.delay
 import de.hirsch.airsensor.physics.Recommendation
 import de.hirsch.airsensor.weather.OutdoorReading
 import java.text.SimpleDateFormat
@@ -42,6 +56,16 @@ import java.util.Locale
 
 @Composable
 fun DashboardScreen(state: UiState, onRefreshWeather: () -> Unit, onBackfill: () -> Unit) {
+    // Uhr: Warnungen (Sensor nicht gesehen, Außenwerte veraltet) laufen live mit
+    val now by produceState(System.currentTimeMillis()) {
+        while (true) {
+            delay(15_000)
+            value = System.currentTimeMillis()
+        }
+    }
+    val warnings = dashboardWarnings(state, now)
+    val indoorStale = state.indoor?.let { now - it.lastSeenMs > SENSOR_STALE_MS } ?: false
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -61,11 +85,27 @@ fun DashboardScreen(state: UiState, onRefreshWeather: () -> Unit, onBackfill: ()
             )
         }
 
-        IndoorCard(state.indoor)
+        warnings.forEach { w ->
+            WarningBanner(w) {
+                when (w.action) {
+                    WarningAction.BACKFILL_HISTORY -> onBackfill()
+                    WarningAction.REFRESH_WEATHER -> onRefreshWeather()
+                    null -> Unit
+                }
+            }
+        }
+
+        IndoorCard(state.indoor, stale = indoorStale)
 
         OutdoorCard(state.outdoor, state.weatherBusy, onRefreshWeather)
 
-        state.recommendation?.let { RecommendationCard(it, state.outdoor == null) }
+        state.recommendation?.let {
+            RecommendationCard(
+                it,
+                outsideMissing = state.outdoor == null,
+                indoorStaleSinceMs = state.indoor?.lastSeenMs?.takeIf { indoorStale },
+            )
+        }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onBackfill, enabled = !state.historyBusy) {
@@ -88,8 +128,48 @@ fun DashboardScreen(state: UiState, onRefreshWeather: () -> Unit, onBackfill: ()
     }
 }
 
+/** Farbiger Hinweis oben im Dashboard (#11–#13), optional mit Aktion. */
 @Composable
-private fun IndoorCard(indoor: IndoorState?) {
+private fun WarningBanner(w: DashboardWarning, onAction: () -> Unit) {
+    val color = when (w.level) {
+        WarningLevel.CRITICAL -> Danger
+        WarningLevel.WARN -> Amber
+        WarningLevel.INFO -> SkyBlue
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(color.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            if (w.level == WarningLevel.INFO) Icons.Default.Info else Icons.Default.Warning,
+            contentDescription = null,
+            tint = color,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(w.title, color = color, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            Text(w.detail, style = MaterialTheme.typography.bodySmall)
+        }
+        if (w.action != null) {
+            TextButton(onClick = onAction) {
+                Text(
+                    when (w.action) {
+                        WarningAction.BACKFILL_HISTORY -> "Historie laden"
+                        WarningAction.REFRESH_WEATHER -> "Erneut"
+                    },
+                    color = color,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun IndoorCard(indoor: IndoorState?, stale: Boolean) {
     PanelCard(title = "Innen") {
         if (indoor == null) {
             Text(
@@ -98,27 +178,36 @@ private fun IndoorCard(indoor: IndoorState?) {
             )
             return@PanelCard
         }
+        val dim = if (stale) 0.4f else 1f
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
                 text = "%.1f °C".format(indoor.conditions.tempC),
                 fontSize = 44.sp,
                 fontWeight = FontWeight.Bold,
-                color = Teal,
+                color = Teal.copy(alpha = dim),
             )
             Spacer(Modifier.width(12.dp))
             Text(
                 text = "%.0f %%".format(indoor.conditions.relativeHumidity),
                 fontSize = 28.sp,
                 fontWeight = FontWeight.Medium,
-                color = SkyBlue,
+                color = SkyBlue.copy(alpha = dim),
             )
             Spacer(Modifier.weight(1f))
             Column(horizontalAlignment = Alignment.End) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        Icons.Default.BatteryFull,
+                        when (indoor.batteryPercent) {
+                            1 -> Icons.Default.BatteryAlert
+                            50 -> Icons.Default.Battery3Bar
+                            else -> Icons.Default.BatteryFull
+                        },
                         contentDescription = null,
-                        tint = TealDim,
+                        tint = when (indoor.batteryPercent) {
+                            1 -> Danger
+                            50 -> Amber
+                            else -> TealDim
+                        },
                         modifier = Modifier.width(18.dp),
                     )
                     Text(
@@ -143,7 +232,7 @@ private fun IndoorCard(indoor: IndoorState?) {
                 "HH:mm:ss", Locale.getDefault()
             ).format(Date(indoor.lastSeenMs)),
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+            color = if (stale) Amber else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
         )
     }
 }
@@ -184,11 +273,16 @@ private fun OutdoorCard(
             "Absolute Feuchte", "%.1f g/m³".format(conditions.absoluteHumidity),
             "Taupunkt", "%.1f °C".format(conditions.dewPoint),
         )
+        Text(
+            text = "Stand " + SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(outdoor.fetchedAtMs)),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+        )
     }
 }
 
 @Composable
-private fun RecommendationCard(rec: Recommendation, outsideMissing: Boolean) {
+private fun RecommendationCard(rec: Recommendation, outsideMissing: Boolean, indoorStaleSinceMs: Long?) {
     PanelCard(title = "Empfehlung") {
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             RecommendationValue(
@@ -213,7 +307,17 @@ private fun RecommendationCard(rec: Recommendation, outsideMissing: Boolean) {
         if (outsideMissing) {
             Spacer(Modifier.height(8.dp))
             Text(
-                "Ohne Außenwerte ist nur die Heizung gesichert abschätzbar.",
+                "Ohne Außenwerte ist nur die Heizung gesichert abschätzbar – " +
+                    "Lüften und Kondensat sind nicht bewertet.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Amber,
+            )
+        }
+        if (indoorStaleSinceMs != null) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Beruht auf Innenwerten von " +
+                    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(indoorStaleSinceMs)) + ".",
                 style = MaterialTheme.typography.bodySmall,
                 color = Amber,
             )
