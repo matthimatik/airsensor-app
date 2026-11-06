@@ -70,6 +70,10 @@ private val SETTINGS = listOf(
         "Fenster erst ab", "Darunter bleibt das Seitenfenster zu, gelüftet wird über den Dachlüfter.", "°C",
         0.0, 20.0, 1.0, { it.minOpenWindowTempC }, { c, v -> c.copy(minOpenWindowTempC = v) },
     ),
+    Setting(
+        "Schimmelrisiko ab", "Ab dieser rel. Feuchte zählt die Zeit in der Schimmelrisiko-Übersicht.", "%",
+        55.0, 90.0, 1.0, { it.moldRhThreshold }, { c, v -> c.copy(moldRhThreshold = v) },
+    ),
 )
 
 private fun Setting.format(v: Double): String =
@@ -81,6 +85,9 @@ fun SettingsScreen(
     config: VanConfig,
     onChange: (VanConfig) -> Unit,
     onReset: () -> Unit,
+    exportRangeLabel: String,
+    onExport: (allData: Boolean) -> Unit,
+    exportStatus: String?,
 ) {
     Column(
         Modifier
@@ -102,6 +109,23 @@ fun SettingsScreen(
             OutlinedButton(onClick = onReset, enabled = config != VanConfig()) {
                 Text("Standard wiederherstellen")
             }
+        }
+
+        // ---- CSV-Export (#14) -------------------------------------------
+        Spacer(Modifier.height(8.dp))
+        Text("Daten exportieren", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Innen-, Außen- und Standortdaten als CSV (Semikolon, Dezimalkomma – passt für Excel), " +
+                "zum Speichern oder Teilen.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { onExport(false) }) { Text(exportRangeLabel) }
+            OutlinedButton(onClick = { onExport(true) }) { Text("Alles") }
+        }
+        exportStatus?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = Teal)
         }
         Spacer(Modifier.height(8.dp))
     }

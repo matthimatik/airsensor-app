@@ -35,6 +35,8 @@ data class VanConfig(
     val condensationMarginK: Double = 1.0,
     /** Unterschreitet die Außentemperatur diesen Wert, bleibt das Fenster zu. */
     val minOpenWindowTempC: Double = 8.0,
+    /** Ab dieser rel. Feuchte zählt eine Phase fürs Schimmelrisiko (%, #9). */
+    val moldRhThreshold: Double = 70.0,
 ) {
     /**
      * Macht widersprüchliche Kombinationen konsistent: max. Heizleistung ≥

@@ -22,6 +22,7 @@ class VanConfigStore(private val prefs: SharedPreferences) {
             fullVentDeltaAf = get(K_FULL_VENT, d.fullVentDeltaAf),
             condensationMarginK = get(K_CONDENSATION, d.condensationMarginK),
             minOpenWindowTempC = get(K_WINDOW, d.minOpenWindowTempC),
+            moldRhThreshold = get(K_MOLD, d.moldRhThreshold),
         ).normalized()
     }
 
@@ -35,6 +36,7 @@ class VanConfigStore(private val prefs: SharedPreferences) {
             .putFloat(K_FULL_VENT, c.fullVentDeltaAf.toFloat())
             .putFloat(K_CONDENSATION, c.condensationMarginK.toFloat())
             .putFloat(K_WINDOW, c.minOpenWindowTempC.toFloat())
+            .putFloat(K_MOLD, c.moldRhThreshold.toFloat())
             .apply()
     }
 
@@ -51,6 +53,7 @@ class VanConfigStore(private val prefs: SharedPreferences) {
         const val K_FULL_VENT = "cfg.fullVentDeltaAf"
         const val K_CONDENSATION = "cfg.condensationMarginK"
         const val K_WINDOW = "cfg.minOpenWindowTempC"
-        val ALL_KEYS = listOf(K_TARGET, K_FULL_POWER, K_MIN_KW, K_MAX_KW, K_VENT, K_FULL_VENT, K_CONDENSATION, K_WINDOW)
+        const val K_MOLD = "cfg.moldRhThreshold"
+        val ALL_KEYS = listOf(K_TARGET, K_FULL_POWER, K_MIN_KW, K_MAX_KW, K_VENT, K_FULL_VENT, K_CONDENSATION, K_WINDOW, K_MOLD)
     }
 }

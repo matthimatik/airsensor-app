@@ -1,0 +1,80 @@
+package de.hirsch.airsensor.data
+
+import de.hirsch.airsensor.physics.absoluteHumidity
+import de.hirsch.airsensor.physics.dewPoint
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+/**
+ * CSV-Format des Exports (Issue #14), ausgelegt auf deutsches Excel:
+ * Semikolon als Trenner, Dezimalkomma, UTF-8 mit BOM. Jede Zeile ist
+ * ein Messwert oder ein Standort, chronologisch sortiert.
+ */
+class CsvFormat(zone: TimeZone = TimeZone.getDefault()) {
+
+    private val local = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.GERMANY).apply { timeZone = zone }
+    private val utc = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
+
+    fun header(): String =
+        "zeit;zeit_utc;art;temperatur_c;rel_feuchte_pct;abs_feuchte_g_m3;taupunkt_c;batterie_pct;breite;laenge"
+
+    fun row(m: Measurement): String {
+        val rh = m.humidityPercent
+        return listOf(
+            local.format(Date(m.timestampMs)),
+            utc.format(Date(m.timestampMs)),
+            kindName(m.kind),
+            num(m.tempC, 1),
+            num(rh, 0),
+            num(absoluteHumidity(m.tempC, rh), 2),
+            if (rh > 0.0) num(dewPoint(m.tempC, rh), 1) else "",
+            m.batteryPercent?.toString() ?: "",
+            "",
+            "",
+        ).joinToString(SEP)
+    }
+
+    fun row(fix: LocationFix): String = listOf(
+        local.format(Date(fix.timestampMs)),
+        utc.format(Date(fix.timestampMs)),
+        "standort",
+        "", "", "", "", "",
+        num(fix.latitude, 5),
+        num(fix.longitude, 5),
+    ).joinToString(SEP)
+
+    private fun num(v: Double, decimals: Int): String = "%.${decimals}f".format(Locale.GERMANY, v)
+
+    companion object {
+        const val SEP = ";"
+
+        /** Byte-Order-Mark, damit Excel UTF-8 (Umlaute) erkennt. */
+        const val BOM = "﻿"
+
+        fun kindName(kind: MeasurementKind): String = when (kind) {
+            MeasurementKind.INDOOR_HISTORY -> "innen_sensor"
+            MeasurementKind.INDOOR_LIVE -> "innen_live"
+            MeasurementKind.OUTDOOR -> "aussen"
+        }
+    }
+}
+
+/**
+ * Mischt Messwerte und Standorte eines Abschnitts chronologisch
+ * (beide Listen aufsteigend sortiert) zu CSV-Zeilen.
+ */
+fun CsvFormat.rows(measurements: List<Measurement>, fixes: List<LocationFix>): List<String> {
+    val out = ArrayList<String>(measurements.size + fixes.size)
+    var i = 0
+    var j = 0
+    while (i < measurements.size || j < fixes.size) {
+        val takeFix = j < fixes.size &&
+            (i >= measurements.size || fixes[j].timestampMs < measurements[i].timestampMs)
+        if (takeFix) out += row(fixes[j++]) else out += row(measurements[i++])
+    }
+    return out
+}

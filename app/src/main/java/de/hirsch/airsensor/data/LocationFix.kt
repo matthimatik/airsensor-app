@@ -34,6 +34,9 @@ interface LocationDao {
 
     @Query("SELECT * FROM locations ORDER BY timestampMs ASC")
     suspend fun all(): List<LocationFix>
+
+    @Query("SELECT * FROM locations WHERE timestampMs >= :fromMs AND timestampMs < :toMs ORDER BY timestampMs ASC")
+    suspend fun between(fromMs: Long, toMs: Long): List<LocationFix>
 }
 
 /** Zeitabschnitt [fromMs, toMs), in dem der Van an einem Ort stand. */

@@ -11,6 +11,8 @@ import de.hirsch.airsensor.ble.HistoryClient
 import de.hirsch.airsensor.ble.SensorScanner
 import de.hirsch.airsensor.data.AirsensorDatabase
 import de.hirsch.airsensor.data.BackfillPlanner
+import de.hirsch.airsensor.data.CsvFormat
+import de.hirsch.airsensor.data.rows
 import de.hirsch.airsensor.data.HistoryPoint
 import de.hirsch.airsensor.data.LocationDao
 import de.hirsch.airsensor.data.LocationFix
@@ -21,15 +23,24 @@ import de.hirsch.airsensor.data.MeasurementDao
 import de.hirsch.airsensor.data.MeasurementKind
 import de.hirsch.airsensor.location.LocationProvider
 import de.hirsch.airsensor.physics.Conditions
+import de.hirsch.airsensor.physics.ClimatePoint
+import de.hirsch.airsensor.physics.MoldSummary
 import de.hirsch.airsensor.physics.Recommendation
+import de.hirsch.airsensor.physics.moldSummary
 import de.hirsch.airsensor.physics.VanConfig
 import de.hirsch.airsensor.physics.recommend
 import de.hirsch.airsensor.ui.ChartQuery
 import de.hirsch.airsensor.ui.ChartViewport
 import de.hirsch.airsensor.weather.OpenMeteo
 import de.hirsch.airsensor.weather.OutdoorReading
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
@@ -41,6 +52,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -73,6 +85,13 @@ private const val MAX_OUTDOOR_REQUESTS = 100
 
 /** Außenhistorie höchstens so oft neu holen (stündliche Modellwerte). */
 private const val OUTDOOR_HISTORY_INTERVAL_MS = 3 * 60 * 60_000L
+
+/** Raster der Schimmelrisiko-Auswertung. */
+private const val MOLD_BUCKET_MS = 10 * 60_000L
+
+/** Bucket-Mittelwerte als Klimapunkte in der Bucket-Mitte. */
+private fun List<HistoryPoint>.toClimatePoints(): List<ClimatePoint> =
+    map { ClimatePoint(it.bucketStart + MOLD_BUCKET_MS / 2, it.tempC, it.humidityPercent) }
 
 /** Innen- und Außenpunkte für den sichtbaren Ausschnitt. */
 data class ChartData(
@@ -151,6 +170,29 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChartData())
 
+    /**
+     * Schimmelrisiko (#9): diese 7 Tage gegen die Vorwoche, aus 10-min-
+     * Mitteln; alle 10 min neu verankert, rechnet bei neuen Daten und
+     * geänderten Einstellungen sofort neu.
+     */
+    val moldSummary: StateFlow<MoldSummary?> = flow {
+        while (true) {
+            emit(System.currentTimeMillis() / MOLD_BUCKET_MS * MOLD_BUCKET_MS)
+            delay(MOLD_BUCKET_MS)
+        }
+    }.flatMapLatest { now ->
+        val from = now - TimeUnit.DAYS.toMillis(14)
+        combine(
+            dao.buckets(CHART_KINDS, from, now + MOLD_BUCKET_MS, MOLD_BUCKET_MS),
+            dao.buckets(OUTDOOR_KINDS, from - 2 * 60 * 60_000L, now + 60 * 60_000L, MOLD_BUCKET_MS),
+            vanConfig,
+        ) { indoor, outdoor, config ->
+            if (indoor.isEmpty()) null
+            else moldSummary(indoor.toClimatePoints(), outdoor.toClimatePoints(), config, now + MOLD_BUCKET_MS)
+        }
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     /** Ältester Innenwert in der DB – linke Grenze beim Verschieben. */
     val chartOldestMs: StateFlow<Long?> = dao.oldestFlow(CHART_KINDS)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -194,6 +236,41 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
         val out = outdoor?.let { Conditions(it.tempC, it.humidityPercent) }
             ?: indoor.conditions
         return recommend(indoor.conditions, out, config)
+    }
+
+    /**
+     * Schreibt alle Messwerte und Standorte ab [fromMs] (null = alles) als
+     * CSV in den Cache (#14). Liest in 7-Tage-Abschnitten, damit ein Jahr
+     * Minutenwerte nicht auf einmal im Speicher liegt.
+     *
+     * @return Datei und Anzahl Datenzeilen
+     */
+    suspend fun exportCsv(fromMs: Long?): Pair<File, Int> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val start = fromMs ?: (dao.oldestAny() ?: now)
+        val dir = File(getApplication<Application>().cacheDir, "exports").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() } // alte Exporte aufräumen
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date(now))
+        val file = File(dir, "airsensor_$stamp.csv")
+        val csv = CsvFormat()
+        var rows = 0
+        file.bufferedWriter(Charsets.UTF_8).use { w ->
+            w.write(CsvFormat.BOM)
+            w.write(csv.header())
+            w.newLine()
+            val chunk = TimeUnit.DAYS.toMillis(7)
+            var from = start
+            while (from <= now) {
+                val to = from + chunk
+                csv.rows(dao.between(from, to), locationDao.between(from, to)).forEach {
+                    w.write(it)
+                    w.newLine()
+                    rows++
+                }
+                from = to
+            }
+        }
+        file to rows
     }
 
     fun updateVanConfig(config: VanConfig) {

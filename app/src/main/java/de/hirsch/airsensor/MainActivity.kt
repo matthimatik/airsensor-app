@@ -1,6 +1,8 @@
 package de.hirsch.airsensor
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -25,10 +27,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -36,7 +41,21 @@ import de.hirsch.airsensor.ui.AirsensorTheme
 import de.hirsch.airsensor.ui.DashboardScreen
 import de.hirsch.airsensor.ui.HistoryScreen
 import de.hirsch.airsensor.ui.SettingsScreen
+import java.io.File
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** Öffnet das Android-Teilen-Menü für die exportierte CSV (#14). */
+private fun shareCsv(context: Context, file: File) {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "text/csv"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        putExtra(Intent.EXTRA_SUBJECT, "Airsensor-Export ${file.nameWithoutExtension}")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(send, "CSV teilen oder speichern"))
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -136,17 +155,37 @@ fun AirsensorApp(viewModel: AirsensorViewModel = viewModel()) {
             when (tab) {
                 0 -> DashboardScreen(
                     state = state,
+                    mold = viewModel.moldSummary.collectAsStateWithLifecycle().value,
+                    moldThreshold = viewModel.vanConfig.collectAsStateWithLifecycle().value.moldRhThreshold,
                     onRefreshWeather = viewModel::refreshWeather,
                     onBackfill = viewModel::backfillHistory,
                 )
                 1 -> HistoryScreen(viewModel)
                 2 -> {
                     val config by viewModel.vanConfig.collectAsStateWithLifecycle()
+                    val range by viewModel.historyRangeFlow.collectAsStateWithLifecycle()
+                    var exportStatus by remember { mutableStateOf<String?>(null) }
+                    val scope = rememberCoroutineScope()
                     SettingsScreen(
                         state = state,
                         config = config,
                         onChange = viewModel::updateVanConfig,
                         onReset = viewModel::resetVanConfig,
+                        exportRangeLabel = "Letzte ${range.label}",
+                        exportStatus = exportStatus,
+                        onExport = { all ->
+                            scope.launch {
+                                exportStatus = "Exportiere …"
+                                try {
+                                    val from = if (all) null else System.currentTimeMillis() - range.millis
+                                    val (file, rows) = viewModel.exportCsv(from)
+                                    exportStatus = "$rows Zeilen exportiert"
+                                    shareCsv(context, file)
+                                } catch (e: Exception) {
+                                    exportStatus = "Export fehlgeschlagen: ${e.message}"
+                                }
+                            }
+                        },
                     )
                 }
             }

@@ -158,8 +158,18 @@ Rechte, Physik, Empfehlung, UI, Build grün). Offen:
    - **Befund 31.10.–06.11.:** Kondensatgefahr in 68 % der Zeit,
      Lüften hätte in 38 % geholfen. Die Kondensat-Marge mit dem User
      prüfen.
-   - Als Nächstes in v0.4 offen: #9 Schimmelrisiko-Zusammenfassung
-     (baut auf `assessClimate` auf), #14 CSV-Export.
+   - **#9:** Dashboard-Karte „Schimmelrisiko · letzte 7 Tage“: Zeit
+     über der rF-Schwelle (einstellbar, Standard 70 %) und mit
+     Kondensatgefahr, jeweils mit Vergleich zur Vorwoche
+     (`moldSummary`).
+   - **#14:** CSV-Export in den Einstellungen (Zeitraum des Verlaufs
+     oder alles) über das Teilen-Menü.
+     - Format: Semikolon, Dezimalkomma, UTF-8 mit BOM.
+     - Inhalt: Innen-, Außen- und Standortzeilen chronologisch.
+     - Technik: in 7-Tage-Abschnitten gelesen, FileProvider auf
+       `cache/exports`.
+   - **v0.4 ist damit komplett.** Als Nächstes kommt v0.5
+     (Wettervorhersage, Epic #15).
 7. **Später (vom User zurückgestellt):** Sensorboden-Logik nach einem
    Batteriewechsel am Gerät testen, GitHub Actions für die Unit-Tests,
    offene Protokolldetails (`PROTOCOL.md` Abschnitt 5), Performance mit

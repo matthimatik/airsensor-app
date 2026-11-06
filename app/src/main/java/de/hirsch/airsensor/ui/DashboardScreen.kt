@@ -48,6 +48,7 @@ import de.hirsch.airsensor.WarningAction
 import de.hirsch.airsensor.WarningLevel
 import de.hirsch.airsensor.dashboardWarnings
 import kotlinx.coroutines.delay
+import de.hirsch.airsensor.physics.MoldSummary
 import de.hirsch.airsensor.physics.Recommendation
 import de.hirsch.airsensor.weather.OutdoorReading
 import java.text.SimpleDateFormat
@@ -55,7 +56,13 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun DashboardScreen(state: UiState, onRefreshWeather: () -> Unit, onBackfill: () -> Unit) {
+fun DashboardScreen(
+    state: UiState,
+    mold: MoldSummary?,
+    moldThreshold: Double,
+    onRefreshWeather: () -> Unit,
+    onBackfill: () -> Unit,
+) {
     // Uhr: Warnungen (Sensor nicht gesehen, Außenwerte veraltet) laufen live mit
     val now by produceState(System.currentTimeMillis()) {
         while (true) {
@@ -106,6 +113,8 @@ fun DashboardScreen(state: UiState, onRefreshWeather: () -> Unit, onBackfill: ()
                 indoorStaleSinceMs = state.indoor?.lastSeenMs?.takeIf { indoorStale },
             )
         }
+
+        mold?.let { MoldCard(it, moldThreshold) }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onBackfill, enabled = !state.historyBusy) {
@@ -330,6 +339,63 @@ private fun RecommendationCard(rec: Recommendation, outsideMissing: Boolean, ind
             }
         }
     }
+}
+
+/** Schimmelrisiko der letzten 7 Tage mit Vergleich zur Vorwoche (#9). */
+@Composable
+private fun MoldCard(summary: MoldSummary, threshold: Double) {
+    PanelCard(title = "Schimmelrisiko · letzte 7 Tage") {
+        MoldRow(
+            "Über %.0f %% rF".format(threshold),
+            summary.current.humidMs, summary.current.humidShare,
+            summary.previous.humidMs, summary.previous.coveredMs > 0,
+        )
+        Spacer(Modifier.height(4.dp))
+        MoldRow(
+            "Kondensatgefahr",
+            summary.current.condensationMs, summary.current.condensationShare,
+            summary.previous.condensationMs, summary.previous.coveredMs > 0,
+        )
+        val days = summary.current.coveredMs / (24 * 60 * 60_000.0)
+        if (days < 6.5) {
+            Text(
+                "Daten für %.1f von 7 Tagen".format(days),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MoldRow(label: String, ms: Long, share: Double, previousMs: Long, hasPrevious: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Text(
+            "${formatMoldDuration(ms)} (%.0f %%)".format(share * 100),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+    if (hasPrevious) {
+        // weniger als die Vorwoche = besser (grün), mehr = schlechter (orange)
+        val diff = ms - previousMs
+        val (arrow, color) = when {
+            kotlin.math.abs(diff) < 30 * 60_000L -> "→" to MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+            diff < 0 -> "↓" to Teal
+            else -> "↑" to Amber
+        }
+        Text(
+            "$arrow Vorwoche ${formatMoldDuration(previousMs)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+        )
+    }
+}
+
+private fun formatMoldDuration(ms: Long): String {
+    val min = ms / 60_000
+    return if (min < 60) "$min min" else "${Math.round(min / 60.0)} h"
 }
 
 @Composable

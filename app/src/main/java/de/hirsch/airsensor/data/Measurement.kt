@@ -102,6 +102,16 @@ interface MeasurementDao {
     @Query("SELECT MIN(timestampMs) FROM measurements WHERE kind IN (:kinds)")
     fun oldestFlow(kinds: List<MeasurementKind>): Flow<Long?>
 
+    /** Alle Messwerte in [fromMs, toMs), für den CSV-Export (#14). */
+    @Query(
+        "SELECT * FROM measurements WHERE timestampMs >= :fromMs AND timestampMs < :toMs " +
+            "ORDER BY timestampMs ASC, kind ASC"
+    )
+    suspend fun between(fromMs: Long, toMs: Long): List<Measurement>
+
+    @Query("SELECT MIN(timestampMs) FROM measurements")
+    suspend fun oldestAny(): Long?
+
     /**
      * Jüngster Eintrag ab [fromMs], hinter dem eine Lücke von mehr als
      * [maxStepMs] klafft (der allerjüngste Eintrag zählt nicht). `null`, wenn
