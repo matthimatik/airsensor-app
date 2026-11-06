@@ -13,7 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AcUnit
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.Refresh
@@ -192,7 +192,7 @@ private fun RecommendationCard(rec: Recommendation, outsideMissing: Boolean) {
     PanelCard(title = "Empfehlung") {
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             RecommendationValue(
-                icon = Icons.Default.AcUnit,
+                icon = Icons.Default.LocalFireDepartment,
                 label = "Heizung",
                 value = if (rec.heaterOn) "%.1f kW".format(rec.heaterKw) else "aus",
                 active = rec.heaterOn,
