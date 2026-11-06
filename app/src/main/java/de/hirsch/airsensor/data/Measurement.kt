@@ -72,6 +72,9 @@ interface MeasurementDao {
     @Query("SELECT MAX(timestampMs) FROM measurements WHERE kind = :kind")
     suspend fun newestTimestamp(kind: MeasurementKind): Long?
 
+    @Query("SELECT MIN(timestampMs) FROM measurements WHERE kind = :kind")
+    suspend fun oldestTimestamp(kind: MeasurementKind): Long?
+
     @Query("DELETE FROM measurements WHERE kind = :kind AND timestampMs < :cutoffMs")
     suspend fun deleteOlderThan(kind: MeasurementKind, cutoffMs: Long)
 }

@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothStatusCodes
 import android.content.Context
 import android.os.Build
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
@@ -55,6 +56,8 @@ class HistoryClient(private val context: Context) {
     )
 
     companion object {
+        private const val TAG = "HistoryClient"
+
         val UUID_SERVICE: UUID = UUID.fromString("00010203-0405-0607-0809-0a0b0c0d1910")
         val UUID_WRITE: UUID = UUID.fromString("00010203-0405-0607-0809-0a0b0c0d2b11")
         val UUID_NOTIFY: UUID = UUID.fromString("00010203-0405-0607-0809-0a0b0c0d2b10")
@@ -70,6 +73,17 @@ class HistoryClient(private val context: Context) {
 
         private const val WRITE_ACK_TIMEOUT_MS = 1_000L
         private const val CCCD_ACK_TIMEOUT_MS = 5_000L
+
+        /**
+         * Gewuenschte ATT-MTU. Androids Default ist 23 (20 B Payload pro
+         * Notification); der Sensor pumpt aber mit ~4.5-6 kB/s (PROTOCOL.md 4)
+         * heraus, sodass der Puffer bei 20-B-Chunks ueberlaeuft und der Strom
+         * nach ~200 B stirbt. Groessere Chunks = weniger Events noetig.
+         * Der Wert wird verhandelt; das Ergebnis steht in logcat.
+         */
+        private const val PREFERRED_MTU = 247
+
+        private const val MTU_ACK_TIMEOUT_MS = 3_000L
 
         /**
          * Dekodiert einen Antwort-Rahmen des Sensors.
@@ -157,27 +171,42 @@ class HistoryClient(private val context: Context) {
         timeoutSeconds: Long = 90,
     ): FetchResult {
         val wanted = count.coerceIn(1, MAX_RECORDS)
-        // Versuch 1: gewuenschte Anzahl (Teil-Ertraege werden uebernommen),
-        // Versuch 2 nur falls gar keine Daten kamen: kleinerer Anlauf.
+        // Versuch 1: gewuenschte Anzahl. Versuch 2 mit kleinerer Anzahl, wenn
+        // der erste Anlauf gar keine oder nur einen Teil geliefert hat: ein
+        // vollstaendiger 24-h-Rahmen ist fuer die Lueckenrechnung wertvoller
+        // als ein abgebrochener 7-Tage-Rahmen (gleiches Fenster von hinten).
         val attempts = if (wanted > SMALL_RETRY_COUNT) {
             listOf(wanted, SMALL_RETRY_COUNT)
         } else {
             listOf(wanted)
         }
         var lastFailure: Exception? = null
+        var best: FetchResult? = null
         for (attempt in attempts) {
             try {
                 val result = withTimeoutOrNull(timeoutSeconds * 1000) {
                     connectAndFetch(device, attempt)
                 } ?: throw HistoryException("Historie nach ${timeoutSeconds}s nicht fertig")
-                if (result.records.isNotEmpty()) return result
-                lastFailure = HistoryException("Leere Antwort des Sensors")
+                if (result.records.isEmpty()) {
+                    lastFailure = HistoryException("Leere Antwort des Sensors")
+                    continue
+                }
+                // Ohne Paging liefern alle Anfragen die N neuesten Eintraege:
+                // nur die Anzahl zaehlt, komplett bricht bei gleichem Stand ab.
+                if (result.complete && (best == null || result.records.size >= best.records.size)) {
+                    return result
+                }
+                if (best == null || result.records.size > best.records.size) {
+                    best = result
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 lastFailure = e
             }
         }
+        // Teilstand ist besser als ein Fehler: Daten uebernehmen
+        best?.let { return it }
         throw lastFailure ?: HistoryException("Historie-Download fehlgeschlagen")
     }
 
@@ -195,6 +224,12 @@ class HistoryClient(private val context: Context) {
         )
         try {
             connected.await()
+
+            // Groessere Chunks und kurze Verbindungsintervalle: ohne beides
+            // reicht die Drain-Rate nicht fuer den ~6 kB/s-Stream des Sensors.
+            requestMtu(gatt, PREFERRED_MTU)
+            gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+
             if (!gatt.discoverServices()) {
                 throw HistoryException("Service-Discovery nicht angenommen")
             }
@@ -223,8 +258,16 @@ class HistoryClient(private val context: Context) {
 
             // 3) Stream einsammeln bis 66 66; bei Stille oder Link-Abbruch
             //    den Teilstand liefern (Salvage), statt alles zu verlieren.
+            val startedAt = System.currentTimeMillis()
             val buf = stream.awaitCompletion(STALL_IDLE_MS)
-            return FetchResult(requestTime, decodeHistory(buf, allowPartial = true), hasTerminator(buf))
+            val records = decodeHistory(buf, allowPartial = true)
+            val complete = hasTerminator(buf)
+            Log.i(
+                TAG,
+                "Stream: ${buf.size} B in ${System.currentTimeMillis() - startedAt} ms, " +
+                    "${records.size} Eintraege (von $count angefragt), komplett=$complete"
+            )
+            return FetchResult(requestTime, records, complete)
         } finally {
             gatt.disconnect()
             gatt.close()
@@ -358,6 +401,7 @@ class HistoryClient(private val context: Context) {
     private val stream = NotificationStream()
     private var connected = CompletableDeferred<Unit>()
     private var servicesDiscovered = CompletableDeferred<Unit>()
+    private var mtuChanged = CompletableDeferred<Int>()
     private var writeAck = CompletableDeferred<Unit>()
     private var descriptorAck = CompletableDeferred<Unit>()
 
@@ -381,6 +425,15 @@ class HistoryClient(private val context: Context) {
                         )
                     }
                 }
+            }
+        }
+
+        override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                mtuChanged.complete(mtu)
+            } else {
+                mtuChanged.complete(-1)
+                Log.w(TAG, "onMtuChanged status=$status")
             }
         }
 
@@ -437,6 +490,24 @@ class HistoryClient(private val context: Context) {
     private fun characteristic(gatt: BluetoothGatt, uuid: UUID): BluetoothGattCharacteristic =
         gatt.getService(UUID_SERVICE)?.getCharacteristic(uuid)
             ?: throw HistoryException("Charakteristikum $uuid nicht gefunden")
+
+    /**
+     * Hebt die ATT-MTU an. Scheitert oder antwortet das Geraet nicht, wird
+     * mit der Default-MTU weitergearbeitet – nur langsamer.
+     */
+    @SuppressLint("MissingPermission")
+    private suspend fun requestMtu(gatt: BluetoothGatt, mtu: Int) {
+        mtuChanged = CompletableDeferred()
+        if (!gatt.requestMtu(mtu)) {
+            Log.w(TAG, "requestMtu($mtu) nicht angenommen")
+            return
+        }
+        val negotiated = withTimeoutOrNull(MTU_ACK_TIMEOUT_MS) { mtuChanged.await() }
+        Log.i(TAG, "MTU: angefragt $mtu, verhandelt ${negotiedOrFallback(negotiated)}")
+    }
+
+    private fun negotiedOrFallback(negotiated: Int?): String =
+        negotiated?.toString() ?: "keine Antwort (Default 23)"
 
     @SuppressLint("MissingPermission")
     private suspend fun writeDescriptor(

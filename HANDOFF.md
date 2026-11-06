@@ -103,20 +103,16 @@ Rechte, Physik, Empfehlung, UI, Build grün). Offen:
 1. **App installieren:** Handy per USB, dann
    `adb install -r app\build\outputs\apk\debug\app-debug.apk`
    (oder APK-Datei aufs Gerät kopieren und „Unbekannte Apps zulassen").
-   Aktuell ist laut `adb devices` kein Gerät verbunden.
+   Verbunden: Pixel 8, `3B171FDJH005L1`.
 2. **Permissions** akzeptieren: Standort (GPS für die Wetter-API),
    „Geräte in der Nähe finden" (BLE-Scan), ggf. genauere Standortangabe.
 3. **Dashboard prüfen:** Innen-/Außenwerte, absolute Feuchte, Taupunkt,
    Heiz-/Lüftungsempfehlung mit Begründung.
-4. **Historie nachladen** (Button im Verlauf) – das ist der große
-   Unbekannte. Feedback braucht es zu:
-   - Meldung: „N Historie-Einträge übernommen" oder
-     „(Stream brach ab – Teilstand)"? Letzteres wäre das Salvage-Szenario.
-   - Kommt der volle Download durch, oder bricht er wie auf Windows ab?
-     Androids BLE-Stack (eigene MTU-Wahl, andere Verbindungsparameter)
-     kann anders reagieren als Windows.
-   - Hängt danach die ATT-Ebene (gleiches Symptom wie am PC)?
-     Falls ja: Bluetooth aus/ein, dann erneut testen.
+4. **Historie nachladen** (Button im Verlauf) – **erledigt**: 7 Tage /
+   10140 Einträge kamen 2026-11-06 in 4,8 s komplett und lückenlos
+   (10141 Einträge in der DB). Ursache der vorherigen Abbrüche war die
+   fehlende MTU-Anhebung; Details in `PROTOCOL.md` Abschnitt 4c.
+   Range-Selector (24 h/7/20 Tage) steuert das Nachlauffenster.
 5. **Danach sammeln:** UI-Verbesserungen, Schwellwerte der Empfehlung,
    Zeitraster der Graphen, Verhalten bei leerem/fehlendem Sensor.
 
@@ -127,5 +123,8 @@ Bekannte Einschränkungen von v0.1 (bewusst so):
 - Die Response-Prüfsumme wird nicht geprüft (Formel unbekannt, s.
   `PROTOCOL.md` Abschnitt 3b) – Maßstab sind Rahmen, Länge und
   Wertplausibilität.
-- Auf Windows brachen große Transfers ab; die App rettet Teil-Erträge
-  und macht bei leerer Antwort einen zweiten Anlauf mit 1440 Einträgen.
+- Windows brach große Transfers ab (Stack-Artefakt, `PROTOCOL.md` 4b);
+  auf Android läuft alles durch, sobald `requestMtu()` + Connection-Priority
+  greifen (4c). Die App behält beide Absicherungen: rettet Teil-Erträge,
+  wiederholt bei leerer Antwort mit 1440 Einträgen und holt bei Lücke das
+  ganze Fenster neu.

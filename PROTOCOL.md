@@ -150,18 +150,40 @@ Durchgeführt mit `tools/ble/gatt_stage.py` und `gatt_bisect.py`
 - `pytp357s` fährt volle Transfers auf Linux/BlueZ durch und kennt in
   seinen Troubleshooting-Notizen dasselbe Symptom (nach abgebrochenen
   Transfers hängt der Stack; `systemctl restart bluetooth` hilft).
-- Ob große Transfers am Android-Gerät durchlaufen, ist am Handy zu
-  prüfen. Die App ist deshalb defensiv gebaut:
-  - **Salvage:** bei abgebrochenem Stream werden die vollständig
-    angekommenen Einträge (neueste zuerst) trotzdem übernommen
-  - **Retry:** kommen gar keine Daten, zweiter Anlauf mit 1440 Einträgen
-  - **kein CS-Check** auf der Antwort (Formel unbekannt, s. Abschnitt 3b)
+- **Windows-Befund ist ein Stack-Artefakt, kein Sensor-Limit.** Am
+  Android-Gerät (Pixel 8) lief der 7-Tage-Transfer ohne Abbruch, sobald
+  die MTU stimmte (Abschnitt 4c).
+
+## 4c. Android-Transfertest (2026-11-06, Pixel 8)
+
+| Lauf | MTU | Ergebnis |
+|---|---|---|
+| ohne `requestMtu` | 23 (Default) | 1500 angefordert → nach **214 B / 69 Einträgen** Stille, 15-s-Idle-Timeout |
+| mit `requestMtu(247)` + `requestConnectionPriority(HIGH)` | **512 verhandelt** | 10140 angefordert → **30430 B in 4797 ms, komplett**, 10141 Einträge lückenlos über 7 Tage |
+
+- Ursache des Windows-Abbruchs war damit höchstwahrscheinlich dasselbe
+  Phänomen in anderer Form: **Drain-Rate < Sensor-Datenrate**.
+  Der Sensor pumpt ~4,5–6 kB/s (Abschnitt 3). Mit MTU 23 bleiben 20 B
+  pro Notification, zusammen mit `interval=12, latency=10` (~165 ms/Event)
+  sind das ~121 B/s – der Sensor-Puffer läuft über, der Strom stirbt.
+  Windows hatte per Stack eine größere MTU, scheiterte aber trotzdem
+  unter Dauerlast.
+- Deshalb in der App zwingend: `requestMtu()` **vor** der Service-Discovery
+  plus `requestConnectionPriority(CONNECTION_PRIORITY_HIGH)`.
+  Ohne beide bricht der Stream auch auf Android nach wenigen hundert
+  Bytes ab. Die App fordert 247 an (verhandelt wurden 512) und loggt
+  Ergebnis sowie Stream-Statistik unter Tag `HistoryClient`.
+- **Kein Paging:** Das Gerät liefert immer die *N neuesten* Einträge
+  (Abschnitt 3). Eine Teilstand-Lücke heilt deshalb nie von selbst –
+  die App prüft, ob die Kette unten bis zum Ziel reicht, und holt bei
+  Bedarf das ganze Fenster neu.
 
 ## 5. Offen / zu verifizieren am echten Gerät
 
 - Byte 5–6 (`0b 01`) der Advertising-Daten: Funktion unbekannt
 - Historie nach Batteriewechsel evtl. leer (laut pasky löscht ein
   Batteriewechsel den Puffer)
-- Am Android-Gerät: läuft der vollständige 28800-Download, und wie
-  verhält sich die Verbindung nach einem abgebrochenen Transfer?
+- Am Android-Gerät: läuft der volle 28800-Einträge-Download (20 Tage)?
+  7 Tage/10140 liefen in 4,8 s komplett (Abschnitt 4c); die App begrenzt
+  auf `MAX_RECORDS = 28800`.
 - Batterie-Formel der GATT-Benachrichtigung `0xc2 ... XX` (Byte 6) unbekannt

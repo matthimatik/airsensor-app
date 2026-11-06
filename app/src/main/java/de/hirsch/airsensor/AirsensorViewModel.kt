@@ -179,12 +179,22 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
                     .getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
                 val device = btManager.adapter.getRemoteDevice(address)
 
-                val newest = dao.newestTimestamp(MeasurementKind.INDOOR_HISTORY)
+                // Ziel: lückenlose Historie über den gewählten Zeitraum. Das
+                // Gerät liefert immer die N neuesten Einträge (kein Paging,
+                // s. PROTOCOL.md 3 / pytp357s "No real pagination"). Nach einem
+                // abgebrochenen Stream steht newest weiter vorn – nur das Delta
+                // zu newest zu holen würde die Lücke darunter nie schließen.
+                // Also: wenn die Kette unten nicht bis zum Ziel reicht, das
+                // ganze Fenster holen.
                 val now = System.currentTimeMillis()
-                val fromMs = newest ?: now - TimeUnit.HOURS.toMillis(24)
+                val desiredStart = now - historyRangeFlow.value.millis
+                val oldest = dao.oldestTimestamp(MeasurementKind.INDOOR_HISTORY)
+                val newest = dao.newestTimestamp(MeasurementKind.INDOOR_HISTORY)
+                // 2 Min Toleranz: Randminuten am Anfang dürfen fehlen
+                val covered = oldest != null && oldest <= desiredStart + 120_000
+                val fromMs = if (covered) newest ?: desiredStart else desiredStart
                 // + 60 Einträge Überlappung, damit Randminuten sicher greifen
-                val missingMinutes = (now - fromMs) / 60_000 + 60
-                val count = missingMinutes
+                val count = ((now - fromMs) / 60_000 + 60)
                     .coerceIn(1, HistoryClient.MAX_RECORDS.toLong())
                     .toInt()
 
