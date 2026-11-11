@@ -414,7 +414,8 @@ private fun MoldRow(label: String, ms: Long, share: Double, previousMs: Long, ha
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
         Text(
-            "${formatMoldDuration(ms)} (%.0f %%)".format(share * 100),
+            // Text anhängen statt in den Format-String einsetzen (siehe ventEffectSummary)
+            formatMoldDuration(ms) + " (%.0f %%)".format(share * 100),
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.SemiBold,
         )

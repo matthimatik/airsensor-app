@@ -106,6 +106,27 @@ data class HeatModel(
     }
 }
 
+/**
+ * Mehrverlust je Lüftungszustand gegenüber geschlossen, z. B.
+ * „Lüfter 100 %: +80 % · Luke offen: noch keine Daten“.
+ *
+ * Achtung: Die Namen enthalten „%“ und werden deshalb angehängt, nicht in
+ * den Format-String eingesetzt – „Lüfter 100 %: …“ als Format ließ die App
+ * beim Öffnen der Einstellungen abstürzen (UnknownFormatConversion ':').
+ */
+fun HeatModel.ventEffectSummary(): String {
+    val names = listOf("Lüfter 100 %", "Luke angeklappt", "Luke offen", "Fenster spaltbreit", "Fenster offen")
+    val losses = listOf(lossFan100, lossHatchSlight, lossHatchOpen, lossWindowSlight, lossWindowOpen)
+    return names.indices.joinToString(" · ") { i ->
+        val value = if (ventSamples.getOrElse(i) { 0 } < 6 || lossClosed <= 0.0) {
+            "noch keine Daten"
+        } else {
+            "%+.0f %%".format(100 * losses[i] / lossClosed)
+        }
+        names[i] + ": " + value
+    }
+}
+
 /** Heizempfehlung aus dem Modell (#22). */
 data class HeatingPlan(val kw: Double, val reason: String)
 

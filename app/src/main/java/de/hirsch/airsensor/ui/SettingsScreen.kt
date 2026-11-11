@@ -25,6 +25,7 @@ import de.hirsch.airsensor.UiState
 import de.hirsch.airsensor.physics.HeatModel
 import de.hirsch.airsensor.physics.HeatModelStatus
 import de.hirsch.airsensor.physics.VanConfig
+import de.hirsch.airsensor.physics.ventEffectSummary
 import kotlin.math.roundToInt
 
 /** Ein einstellbarer Schwellwert: Bereich, Raster, Zugriff auf [VanConfig]. */
@@ -219,14 +220,8 @@ private fun HeatModelInfo(status: HeatModelStatus?) {
                     "Heizung: +%.1f K/h je kW (Wärmekapazität %.2f kWh/K)".format(m.heatPerKw, m.capacityKwhPerK),
                     style = MaterialTheme.typography.bodySmall,
                 )
-                val names = listOf("Lüfter 100 %", "Luke angeklappt", "Luke offen", "Fenster spaltbreit", "Fenster offen")
-                val losses = listOf(m.lossFan100, m.lossHatchSlight, m.lossHatchOpen, m.lossWindowSlight, m.lossWindowOpen)
-                val parts = names.indices.map { i ->
-                    if (m.ventSamples[i] < 6) "${names[i]}: noch keine Daten"
-                    else "${names[i]}: %+.0f %%".format(100 * losses[i] / m.lossClosed)
-                }
                 Text(
-                    "Mehr Wärmeverlust gegenüber geschlossen – " + parts.joinToString(" · "),
+                    "Mehr Wärmeverlust gegenüber geschlossen – " + m.ventEffectSummary(),
                     style = MaterialTheme.typography.bodySmall,
                 )
             }

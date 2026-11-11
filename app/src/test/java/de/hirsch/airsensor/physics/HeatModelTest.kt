@@ -175,6 +175,19 @@ class HeatModelTest {
     }
 
     @Test
+    fun `lueftungstext stuerzt nicht ab und zeigt Mehrverlust`() {
+        // Regression 2026-11-07: „Lüfter 100 %: …“ im Format-String -> Absturz der Einstellungen
+        val learned = truth.copy(ventSamples = listOf(10, 0, 10, 0, 10))
+        val text = learned.ventEffectSummary()
+        assertTrue(text, text.startsWith("Lüfter 100 %: +80 %"))
+        assertTrue(text, text.contains("Luke angeklappt: noch keine Daten"))
+        assertTrue(text, text.contains("Luke offen: +60 %"))
+        assertTrue(text, text.contains("Fenster offen: +120 %"))
+        // ohne Daten ebenfalls ohne Absturz
+        assertTrue(truth.ventEffectSummary().contains("noch keine Daten"))
+    }
+
+    @Test
     fun `ridge liefert Null fuer ungenutzte Spalten`() {
         val x = (1..50).map { doubleArrayOf(it.toDouble(), 0.0) }
         val y = (1..50).map { 3.0 * it }
