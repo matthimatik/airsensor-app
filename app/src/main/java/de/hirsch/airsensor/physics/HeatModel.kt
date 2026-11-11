@@ -1,6 +1,7 @@
 package de.hirsch.airsensor.physics
 
 import de.hirsch.airsensor.data.HatchState
+import de.hirsch.airsensor.data.STATE_VALID_MS
 import de.hirsch.airsensor.data.VanState
 import de.hirsch.airsensor.data.WindowState
 import de.hirsch.airsensor.data.stateAt
@@ -184,6 +185,8 @@ fun estimateHeatModel(
     nightOnly: Boolean = true,
     zone: TimeZone = TimeZone.getDefault(),
     settleMs: Long = 15 * MIN_MS,
+    /** Zustände gelten nur so lange nach Einstellen/Bestätigen (#31). */
+    stateValidMs: Long = STATE_VALID_MS,
 ): HeatModelStatus {
     val rows = ArrayList<DoubleArray>()
     val ys = ArrayList<Double>()
@@ -204,6 +207,8 @@ fun estimateHeatModel(
         val st = states.stateAt(cur.t) ?: continue
         // Einschwingen nach Zustandswechsel und Wechsel im Ableitungsfenster auslassen
         if (cur.t - st.timestampMs < settleMs) continue
+        // vergessene Zustände: nur kurz nach Einstellen/Bestätigen verlässlich
+        if (next.t - st.timestampMs > stateValidMs) continue
         if (states.stateAt(next.t) !== st || states.stateAt(prev.t) !== st) continue
         val tOut = interpolate(outdoor, cur.t, 2 * HOUR_MS) ?: continue
         val dT = cur.tempC - tOut

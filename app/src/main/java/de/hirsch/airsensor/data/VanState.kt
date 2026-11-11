@@ -45,6 +45,21 @@ data class VanState(
             hatch == other.hatch && sideWindow == other.sideWindow
 }
 
+/**
+ * So lange nach dem Einstellen oder Bestätigen gilt ein Ist-Zustand als
+ * verlässlich (#31). Danach nutzt ihn das Wärmemodell nicht mehr, und das
+ * Dashboard fragt nach.
+ */
+const val STATE_VALID_MS = 3 * 60 * 60_000L
+
+/** Kurztext, z. B. „Heizung 1,5 kW · Lüfter 30 % · Luke angeklappt · Fenster zu“. */
+fun VanState.summary(): String = listOf(
+    if (heaterOn) "Heizung %.1f kW".format(heaterKw) else "Heizung aus",
+    "Lüfter $fanPercent %",
+    "Luke ${hatch.label}",
+    "Fenster ${sideWindow.label}",
+).joinToString(" · ")
+
 @Dao
 interface VanStateDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -52,6 +67,13 @@ interface VanStateDao {
 
     @Query("DELETE FROM van_states WHERE timestampMs = :timestampMs")
     suspend fun delete(timestampMs: Long)
+
+    /** Ganzes Protokoll löschen (Einstellungen, mit Rückfrage, #31). */
+    @Query("DELETE FROM van_states")
+    suspend fun deleteAll()
+
+    @Query("SELECT COUNT(*) FROM van_states")
+    fun countFlow(): Flow<Int>
 
     @Query("SELECT * FROM van_states ORDER BY timestampMs DESC LIMIT 1")
     fun latestFlow(): Flow<VanState?>

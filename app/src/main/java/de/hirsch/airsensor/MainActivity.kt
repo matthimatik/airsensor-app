@@ -165,6 +165,9 @@ fun AirsensorApp(viewModel: AirsensorViewModel = viewModel()) {
                     moldThreshold = viewModel.vanConfig.collectAsStateWithLifecycle().value.moldRhThreshold,
                     onRefreshWeather = viewModel::refreshWeather,
                     onBackfill = viewModel::backfillHistory,
+                    vanState = viewModel.vanState.collectAsStateWithLifecycle().value,
+                    stateMismatch = viewModel.stateMismatch.collectAsStateWithLifecycle().value,
+                    onConfirmState = viewModel::confirmVanState,
                     vanStateSlot = {
                         val vanState by viewModel.vanState.collectAsStateWithLifecycle()
                         val cfg by viewModel.vanConfig.collectAsStateWithLifecycle()
@@ -192,6 +195,8 @@ fun AirsensorApp(viewModel: AirsensorViewModel = viewModel()) {
                         exportRangeLabel = "Letzte ${range.label}",
                         exportStatus = exportStatus,
                         heatModel = viewModel.heatModel.collectAsStateWithLifecycle().value,
+                        vanStateLogCount = viewModel.vanStateLogCount.collectAsStateWithLifecycle().value,
+                        onClearVanStateLog = viewModel::clearVanStateLog,
                         onExport = { all ->
                             scope.launch {
                                 exportStatus = "Exportiere …"

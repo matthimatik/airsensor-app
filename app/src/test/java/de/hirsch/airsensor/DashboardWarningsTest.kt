@@ -1,5 +1,6 @@
 package de.hirsch.airsensor
 
+import de.hirsch.airsensor.data.VanState
 import de.hirsch.airsensor.physics.Conditions
 import de.hirsch.airsensor.weather.OutdoorReading
 import org.junit.Assert.assertEquals
@@ -64,6 +65,33 @@ class DashboardWarningsTest {
     fun `kritisch steht vor Warnungen`() {
         val w = warnings(UiState(indoor = indoor(seenAgo = 20 * min, battery = 1)))
         assertEquals(listOf(WarningLevel.CRITICAL, WarningLevel.WARN, WarningLevel.WARN), w.map { it.level })
+    }
+
+    @Test
+    fun `ist-zustand aelter als 3 h - nachfragen (31)`() {
+        val fresh = VanState(now - 2 * 60 * min, heaterKw = 1.5, fanPercent = 30)
+        assertTrue(dashboardWarnings(UiState(indoor = indoor(), outdoor = outdoor()), now, fresh).isEmpty())
+        val old = fresh.copy(timestampMs = now - 5 * 60 * min)
+        val w = dashboardWarnings(UiState(indoor = indoor(), outdoor = outdoor()), now, old).single()
+        assertEquals(WarningLevel.INFO, w.level)
+        assertEquals(WarningAction.CONFIRM_STATE, w.action)
+        assertEquals(WarningAction.EDIT_STATE, w.secondaryAction)
+        assertTrue(w.detail, w.detail.startsWith("Heizung 1,5 kW · Lüfter 30 %") || w.detail.startsWith("Heizung 1.5 kW · Lüfter 30 %"))
+        assertTrue(w.detail, w.detail.contains("vor 5 h 00 min"))
+    }
+
+    @Test
+    fun `widerspruch zu den Messwerten hat Vorrang (31)`() {
+        val old = VanState(now - 5 * 60 * min, heaterKw = 1.5)
+        val w = dashboardWarnings(UiState(indoor = indoor(), outdoor = outdoor()), now, old, "Heizung … Ist sie aus?").single()
+        assertEquals(WarningLevel.WARN, w.level)
+        assertEquals(WarningAction.EDIT_STATE, w.action)
+        assertEquals("Heizung … Ist sie aus?", w.detail)
+    }
+
+    @Test
+    fun `nie erfasster Zustand - keine Nachfrage`() {
+        assertTrue(dashboardWarnings(UiState(indoor = indoor(), outdoor = outdoor()), now, null).isEmpty())
     }
 
     @Test

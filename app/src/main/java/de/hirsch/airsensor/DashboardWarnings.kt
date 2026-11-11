@@ -1,5 +1,8 @@
 package de.hirsch.airsensor
 
+import de.hirsch.airsensor.data.STATE_VALID_MS
+import de.hirsch.airsensor.data.VanState
+import de.hirsch.airsensor.data.summary
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -8,13 +11,19 @@ import java.util.Locale
 enum class WarningLevel { CRITICAL, WARN, INFO }
 
 /** Optionale Aktion zum Hinweis (Knopf im Dashboard). */
-enum class WarningAction { BACKFILL_HISTORY, REFRESH_WEATHER }
+enum class WarningAction(val label: String) {
+    BACKFILL_HISTORY("Historie laden"),
+    REFRESH_WEATHER("Erneut"),
+    CONFIRM_STATE("Stimmt"),
+    EDIT_STATE("Ändern"),
+}
 
 data class DashboardWarning(
     val level: WarningLevel,
     val title: String,
     val detail: String,
     val action: WarningAction? = null,
+    val secondaryAction: WarningAction? = null,
 )
 
 /** Ohne Advertising seit dieser Zeit gilt der Sensor als „nicht gesehen“ (#11). */
@@ -24,12 +33,40 @@ const val SENSOR_STALE_MS = 5 * 60_000L
 const val OUTDOOR_STALE_MS = 60 * 60_000L
 
 /**
- * Hinweise für das Dashboard (Issues #11–#13), dringendste zuerst.
+ * Hinweise für das Dashboard (Issues #11–#13, #31), dringendste zuerst.
  * Reine Funktion: Zustand + aktuelle Zeit → Liste.
+ *
+ * @param vanState erfasster Ist-Zustand (null = nie erfasst)
+ * @param stateMismatch Ergebnis der Plausibilitätsprüfung (#31)
  */
-fun dashboardWarnings(state: UiState, nowMs: Long): List<DashboardWarning> {
+fun dashboardWarnings(
+    state: UiState,
+    nowMs: Long,
+    vanState: VanState? = null,
+    stateMismatch: String? = null,
+): List<DashboardWarning> {
     val out = mutableListOf<DashboardWarning>()
     val clock = SimpleDateFormat("HH:mm", Locale.GERMAN)
+
+    // #31 Ist-Zustand: passt nicht zu den Messwerten / länger nicht bestätigt
+    if (stateMismatch != null) {
+        out += DashboardWarning(
+            WarningLevel.WARN,
+            "Ist-Zustand passt nicht zu den Messwerten",
+            stateMismatch,
+            WarningAction.EDIT_STATE,
+            WarningAction.CONFIRM_STATE,
+        )
+    } else if (vanState != null && vanState.timestampMs > 0L && nowMs - vanState.timestampMs > STATE_VALID_MS) {
+        out += DashboardWarning(
+            WarningLevel.INFO,
+            "Ist-Zustand noch aktuell?",
+            vanState.summary() + " – eingestellt vor ${formatAge(nowMs - vanState.timestampMs)}. " +
+                "Das Wärmemodell lernt nur aus bestätigten Zuständen.",
+            WarningAction.CONFIRM_STATE,
+            WarningAction.EDIT_STATE,
+        )
+    }
 
     // #11 Sensor länger nicht gesehen
     state.indoor?.let { indoor ->

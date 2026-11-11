@@ -91,6 +91,26 @@ class HeatModelTest {
     }
 
     @Test
+    fun `vergessener Zustand zaehlt nur 3 h nach dem Einstellen (31)`() {
+        // einmal „Heizung an“ gesetzt und dann vergessen: 12 h derselbe Eintrag
+        val start = 19 * hour
+        val state = VanState(start, heaterKw = 1.5)
+        var temp = 10.0
+        val indoor = (0 until 12 * 60).mapNotNull { m ->
+            temp += (truth.heatPerKw * 1.5 - truth.lossRate(state) * (temp - 5.0)) / 60.0
+            if (m % 10 == 0) ClimatePoint(start + m * min, temp, 60.0) else null
+        }
+        val outdoor = (0..12).map { ClimatePoint(start + it * hour, 5.0, 80.0) }
+        val s = estimateHeatModel(indoor, outdoor, listOf(state), zone = utc)
+        // 15 min Einschwingen bis 3 h: höchstens ~16 Werte statt ~70
+        assertTrue("${s.samples}", s.samples in 10..17)
+        // bestätigt alle 2 h (gleiche Einstellung, neuer Eintrag) -> fast alles zählt
+        val confirmed = (0 until 6).map { state.copy(timestampMs = start + it * 2 * hour) }
+        val c = estimateHeatModel(indoor, outdoor, confirmed, zone = utc)
+        assertTrue("${c.samples}", c.samples > 50)
+    }
+
+    @Test
     fun `zu wenig Daten - nicht verwendbar`() {
         val (indoor, outdoor, states) = simulate(nights = 1)
         val m = estimateHeatModel(indoor, outdoor, states, zone = utc).model

@@ -1,6 +1,10 @@
 package de.hirsch.airsensor.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -35,6 +39,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -48,7 +54,9 @@ import de.hirsch.airsensor.UiState
 import de.hirsch.airsensor.WarningAction
 import de.hirsch.airsensor.WarningLevel
 import de.hirsch.airsensor.dashboardWarnings
+import de.hirsch.airsensor.data.VanState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import de.hirsch.airsensor.physics.ForecastAdvice
 import de.hirsch.airsensor.physics.MoldSummary
 import de.hirsch.airsensor.physics.Recommendation
@@ -57,6 +65,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DashboardScreen(
     state: UiState,
@@ -65,7 +74,12 @@ fun DashboardScreen(
     onRefreshWeather: () -> Unit,
     onBackfill: () -> Unit,
     vanStateSlot: @Composable () -> Unit = {},
+    vanState: VanState? = null,
+    stateMismatch: String? = null,
+    onConfirmState: () -> Unit = {},
 ) {
+    val stateCard = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
     // Uhr: Warnungen (Sensor nicht gesehen, Außenwerte veraltet) laufen live mit
     val now by produceState(System.currentTimeMillis()) {
         while (true) {
@@ -73,7 +87,7 @@ fun DashboardScreen(
             value = System.currentTimeMillis()
         }
     }
-    val warnings = dashboardWarnings(state, now)
+    val warnings = dashboardWarnings(state, now, vanState, stateMismatch)
     val indoorStale = state.indoor?.let { now - it.lastSeenMs > SENSOR_STALE_MS } ?: false
 
     Column(
@@ -96,11 +110,12 @@ fun DashboardScreen(
         }
 
         warnings.forEach { w ->
-            WarningBanner(w) {
-                when (w.action) {
+            WarningBanner(w) { action ->
+                when (action) {
                     WarningAction.BACKFILL_HISTORY -> onBackfill()
                     WarningAction.REFRESH_WEATHER -> onRefreshWeather()
-                    null -> Unit
+                    WarningAction.CONFIRM_STATE -> onConfirmState()
+                    WarningAction.EDIT_STATE -> scope.launch { stateCard.bringIntoView() }
                 }
             }
         }
@@ -118,7 +133,7 @@ fun DashboardScreen(
             )
         }
 
-        vanStateSlot()
+        Box(Modifier.bringIntoViewRequester(stateCard)) { vanStateSlot() }
 
         mold?.let { MoldCard(it, moldThreshold) }
 
@@ -145,7 +160,7 @@ fun DashboardScreen(
 
 /** Farbiger Hinweis oben im Dashboard (#11–#13), optional mit Aktion. */
 @Composable
-private fun WarningBanner(w: DashboardWarning, onAction: () -> Unit) {
+private fun WarningBanner(w: DashboardWarning, onAction: (WarningAction) -> Unit) {
     val color = when (w.level) {
         WarningLevel.CRITICAL -> Danger
         WarningLevel.WARN -> Amber
@@ -168,17 +183,17 @@ private fun WarningBanner(w: DashboardWarning, onAction: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text(w.title, color = color, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
             Text(w.detail, style = MaterialTheme.typography.bodySmall)
-        }
-        if (w.action != null) {
-            TextButton(onClick = onAction) {
-                Text(
-                    when (w.action) {
-                        WarningAction.BACKFILL_HISTORY -> "Historie laden"
-                        WarningAction.REFRESH_WEATHER -> "Erneut"
-                    },
-                    color = color,
-                )
+            // zwei Knöpfe passen nicht neben den Text: dann darunter
+            if (w.secondaryAction != null) {
+                Row {
+                    listOfNotNull(w.action, w.secondaryAction).forEach { a ->
+                        TextButton(onClick = { onAction(a) }) { Text(a.label, color = color) }
+                    }
+                }
             }
+        }
+        if (w.action != null && w.secondaryAction == null) {
+            TextButton(onClick = { onAction(w.action) }) { Text(w.action.label, color = color) }
         }
     }
 }

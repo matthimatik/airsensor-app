@@ -15,6 +15,7 @@ import de.hirsch.airsensor.data.BackfillPlanner
 import de.hirsch.airsensor.data.CsvFormat
 import de.hirsch.airsensor.data.rows
 import de.hirsch.airsensor.data.HatchState
+import de.hirsch.airsensor.data.STATE_VALID_MS
 import de.hirsch.airsensor.data.HistoryPoint
 import de.hirsch.airsensor.data.VanState
 import de.hirsch.airsensor.data.WindowState
@@ -28,6 +29,7 @@ import de.hirsch.airsensor.data.MeasurementKind
 import de.hirsch.airsensor.location.LocationProvider
 import de.hirsch.airsensor.physics.Conditions
 import de.hirsch.airsensor.physics.ClimatePoint
+import de.hirsch.airsensor.physics.checkStateAgainstTemperature
 import de.hirsch.airsensor.physics.ForecastAdvice
 import de.hirsch.airsensor.physics.HeatModel
 import de.hirsch.airsensor.physics.HeatModelStatus
@@ -165,6 +167,13 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
         edit ?: saved
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    /** Anzahl erfasster Ist-Zustände (Einstellungen, #31). */
+    val vanStateLogCount: StateFlow<Int> = vanStateDao.countFlow()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    /** Nach „Stimmt“ fragt die Plausibilitätsprüfung so lange nicht erneut. */
+    private val mismatchSnoozeUntil = MutableStateFlow(0L)
+
     init {
         // Schieberegler erzeugen viele Zwischenwerte: erst nach 1,5 s Ruhe speichern
         viewModelScope.launch {
@@ -299,6 +308,35 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    /**
+     * Plausibilitätsprüfung des Ist-Zustands (#31) gegen die
+     * Temperaturtendenz der letzten Stunde (5-min-Mittel), minütlich.
+     */
+    val stateMismatch: StateFlow<String?> = flow {
+        while (true) {
+            emit(System.currentTimeMillis())
+            delay(60_000L)
+        }
+    }.flatMapLatest { now ->
+        combine(
+            dao.buckets(CHART_KINDS, now - 70 * 60_000L, now + 60_000L, 5 * 60_000L),
+            vanState,
+            outdoorFlow,
+            mismatchSnoozeUntil,
+        ) { indoor, st, outdoor, snooze ->
+            if (now < snooze) {
+                null
+            } else {
+                checkStateAgainstTemperature(
+                    st,
+                    indoor.map { ClimatePoint(it.bucketStart + 150_000L, it.tempC, it.humidityPercent) },
+                    outdoor?.tempC,
+                    now,
+                )
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     /** Gespeicherte 24-h-Vorhersage (#16) als Klimapunkte. */
     private val forecastPoints = dao.range(MeasurementKind.OUTDOOR_FORECAST, 0L)
         .map { list -> list.map { ClimatePoint(it.timestampMs, it.tempC, it.humidityPercent) } }
@@ -393,6 +431,29 @@ class AirsensorViewModel(app: Application) : AndroidViewModel(app) {
     fun updateVanState(transform: (VanState) -> VanState) {
         val base = vanState.value ?: VanState(timestampMs = 0L)
         vanStateEdit.value = transform(base)
+    }
+
+    /**
+     * Bestätigt den Ist-Zustand (#31): neuer Eintrag mit gleicher
+     * Einstellung, damit er fürs Wärmemodell wieder 3 h gilt; die
+     * Plausibilitätsprüfung pausiert so lange.
+     */
+    fun confirmVanState() {
+        val s = vanState.value ?: return
+        val now = System.currentTimeMillis()
+        mismatchSnoozeUntil.value = now + STATE_VALID_MS
+        viewModelScope.launch {
+            vanStateEdit.value = null
+            vanStateDao.insert(s.copy(timestampMs = now))
+        }
+    }
+
+    /** Löscht das ganze Ist-Zustand-Protokoll (Einstellungen, mit Rückfrage, #31). */
+    fun clearVanStateLog() {
+        viewModelScope.launch {
+            vanStateEdit.value = null
+            vanStateDao.deleteAll()
+        }
     }
 
     /**

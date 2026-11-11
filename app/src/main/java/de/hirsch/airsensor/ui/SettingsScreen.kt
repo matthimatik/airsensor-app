@@ -11,12 +11,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -96,7 +102,32 @@ fun SettingsScreen(
     onExport: (allData: Boolean) -> Unit,
     exportStatus: String?,
     heatModel: HeatModelStatus? = null,
+    vanStateLogCount: Int = 0,
+    onClearVanStateLog: () -> Unit = {},
 ) {
+    var confirmClear by remember { mutableStateOf(false) }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Ist-Zustand-Protokoll löschen?") },
+            text = {
+                Text(
+                    "Alle $vanStateLogCount erfassten Ist-Zustände werden gelöscht, das Wärmemodell " +
+                        "beginnt neu. Messwerte, Standorte und Einstellungen bleiben erhalten. " +
+                        "Das lässt sich nicht rückgängig machen."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    onClearVanStateLog()
+                }) { Text("Löschen", color = Danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) { Text("Abbrechen") }
+            },
+        )
+    }
     Column(
         Modifier
             .verticalScroll(rememberScrollState())
@@ -123,6 +154,17 @@ fun SettingsScreen(
         Spacer(Modifier.height(8.dp))
         Text("Wärmemodell des Vans", style = MaterialTheme.typography.titleMedium)
         HeatModelInfo(heatModel)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Ist-Zustand-Protokoll: $vanStateLogCount Einträge",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(onClick = { confirmClear = true }, enabled = vanStateLogCount > 0) {
+                Text("Protokoll löschen")
+            }
+        }
 
         // ---- CSV-Export (#14) -------------------------------------------
         Spacer(Modifier.height(8.dp))
